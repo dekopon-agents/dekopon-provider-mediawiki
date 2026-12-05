@@ -224,8 +224,8 @@ The release toolchain and encoder are exact pins:
 ```console
 rustup toolchain install 1.98.1 --profile minimal --component clippy --component rustfmt
 rustup target add wasm32-unknown-unknown --toolchain 1.98.1
-rustup run 1.98.1 cargo install wasm-tools --version 1.259.0 --locked
-WASM_TOOLS_VERSION=1.259.0 ../provider-workflows/build.sh
+rustup run 1.98.1 cargo install wasm-tools --version 1.264.0 --locked
+WASM_TOOLS_VERSION=1.264.0 ../provider-workflows/build.sh
 DEKOPON_PROVIDER_COMPONENT="$PWD/mediawiki-provider.wasm" cargo test --locked --workspace
 ```
 
