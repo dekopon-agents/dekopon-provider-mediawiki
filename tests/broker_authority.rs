@@ -2,8 +2,7 @@
 //! No test in this module makes a production network request.
 use dekopon_broker::{
     AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute, ConstraintCatalog, ConstraintSet,
-    CredentialStore, IdentityDirectory, InMemoryAuditLog, InvocationRequest, PolicyEngine,
-    PolicyWorld,
+    IdentityDirectory, InMemoryAuditLog, InvocationRequest, PolicyEngine, PolicyWorld,
 };
 use dekopon_broker_host::{BrokerHostLimits, BrokerProviderRegistry, asset::AssetInputs};
 use dekopon_broker_protocol::TraceParent;
@@ -30,7 +29,9 @@ fn context(value: &str) -> AuthenticatedContext {
             agent: "mediawiki-test".parse::<AgentId>().expect("fixture agent"),
         },
         principal("gateway"),
-        "slack.t0123abc.u9xyz".parse().expect("fixture route"),
+        "drn:slack:user:t0123abc:u9xyz"
+            .parse()
+            .expect("fixture route"),
     )
     .expect("attested context")
 }
@@ -64,7 +65,8 @@ async fn cedar_and_secret_policy_refuse_before_the_guest_can_call_http() {
         provider: "mediawiki".parse().expect("provider ID"),
         effect: EffectKind::ReadOnly,
         risk: dekopon_core::RiskLevel::Low,
-        credential: None,
+        default_secret_use: None,
+        egress_profile: None,
         constraints: ExecutionConstraints {
             timeout_ms: 10_000,
             http: Some(HttpConstraints {
@@ -75,6 +77,8 @@ async fn cedar_and_secret_policy_refuse_before_the_guest_can_call_http() {
                 max_response_bytes: 1_048_576,
                 allow_plaintext_loopback: false,
                 propagate_trace: false,
+                signed_download: None,
+                request_templates: vec![],
             }),
             storage: None,
             asset: None,
@@ -85,10 +89,8 @@ async fn cedar_and_secret_policy_refuse_before_the_guest_can_call_http() {
     let broker = Broker::new(
         registry,
         principal("broker-test"),
-        "policy-test".to_owned(),
         PolicyEngine::new(policy, &world).expect("Cedar policy"),
         ConstraintCatalog::new([(capability(), constraints)]).expect("closed constraints"),
-        CredentialStore::empty(),
         IdentityDirectory::empty(),
         Arc::clone(&audit),
         BrokerLimits::default(),
@@ -106,7 +108,7 @@ async fn cedar_and_secret_policy_refuse_before_the_guest_can_call_http() {
         .expect("policy denial is an outcome");
     assert_eq!(denied.result.outcome, InvocationOutcome::Denied);
     assert_eq!(denied.result.error.as_deref(), Some("policy-denied"));
-    let secret = "drn:com.xrl:secret:test:mediawiki/token";
+    let secret = "drn:secret:test/mediawiki/token";
     let unbound = broker
         .invoke(
             &context("allowed-caller"),

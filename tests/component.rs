@@ -189,7 +189,9 @@ fn real_component_refuses_ephemeral_fixture_for_fixed_https_authority() {
                 matches!(
                     failure.error.as_ref(),
                     dekopon_broker_host::BrokerHostError::HostCallRejected {
-                        reason: "denied",
+                        reason: dekopon_broker_host::HostCallRejection::Http(
+                            dekopon_broker_host::PolicyViolation::Denied
+                        ),
                         ..
                     }
                 ),
