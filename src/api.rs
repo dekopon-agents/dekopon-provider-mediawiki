@@ -180,9 +180,14 @@ pub(crate) fn outline(
     send: Send<'_>,
 ) -> Result<serde_json::Value, ProviderError> {
     let parsed = fetch_outline(send, base, &input.title)?;
-    let mut truncated = parsed.sections.len() > input.max_sections;
-    let mut sections = Vec::with_capacity(parsed.sections.len().min(input.max_sections));
-    for section in parsed.sections.into_iter().take(input.max_sections) {
+    let selectable: Vec<RawSection> = parsed
+        .sections
+        .into_iter()
+        .filter(|section| !section.index.is_empty())
+        .collect();
+    let mut truncated = selectable.len() > input.max_sections;
+    let mut sections = Vec::with_capacity(selectable.len().min(input.max_sections));
+    for section in selectable.into_iter().take(input.max_sections) {
         let (section, section_truncated) = project_outline_section(section, Operation::Outline)?;
         truncated |= section_truncated;
         sections.push(section);
@@ -1452,6 +1457,31 @@ mod tests {
         )
         .expect_err("busy search fails");
         assert_eq!(error.code(), "rate_limited");
+    }
+
+    #[test]
+    fn outline_skips_headings_without_a_selectable_index() {
+        let mut calls = 0;
+        let output = invoke_with(
+            &capability("wikipedia_outline"),
+            json!({"title": "Ada Lovelace"}),
+            |_| {
+                calls += 1;
+                match calls {
+                    1 => response(fixture("outline-resolve")),
+                    2 => response(
+                        br#"{"parse":{"title":"Ada Lovelace","pageid":974,"revid":1370153024,"sections":[{"toclevel":1,"level":"2","line":"Welcome","number":"1","index":"","anchor":"Welcome"},{"toclevel":1,"level":"2","line":"Biography","number":"2","index":"1","anchor":"Biography"}]}}"#
+                            .to_vec(),
+                    ),
+                    _ => panic!("unexpected request"),
+                }
+            },
+        )
+        .expect("outline succeeds");
+        let sections = output["sections"].as_array().expect("array");
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0]["index"], "1");
+        assert_eq!(output["truncated"], false);
     }
 
     fn assert_standard_request(request: &Request) {
