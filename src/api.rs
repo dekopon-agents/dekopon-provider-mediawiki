@@ -50,7 +50,7 @@ pub(crate) fn search(
 
     let body = execute(send, request.finish()?, Operation::Search)?;
     let response: SearchResponse = decode(&body, Operation::Search)?;
-    check_api_error(response.error.as_ref(), Operation::Search, had_cursor)?;
+    check_api_error(response.errors.first(), Operation::Search, had_cursor)?;
     let query = response.query.ok_or_else(error::upstream_error)?;
     if query.search.len() > input.limit {
         return Err(error::upstream_error());
@@ -116,7 +116,7 @@ pub(crate) fn page(
 
     let body = execute(send, request.finish()?, Operation::Page)?;
     let response: PageResponse = decode(&body, Operation::Page)?;
-    check_api_error(response.error.as_ref(), Operation::Page, false)?;
+    check_api_error(response.errors.first(), Operation::Page, false)?;
     let query = response.query.ok_or_else(error::upstream_error)?;
     let page = one_page(query.pages, Operation::Page)?;
     if page.missing || page.ns != 0 {
@@ -222,7 +222,7 @@ pub(crate) fn section(
         .pair("prop", "text|revid");
     let body = execute(send, request.finish()?, Operation::Section)?;
     let response: SectionResponse = decode(&body, Operation::Section)?;
-    check_api_error(response.error.as_ref(), Operation::Section, false)?;
+    check_api_error(response.errors.first(), Operation::Section, false)?;
     let parsed = response.parse.ok_or_else(error::parse_failed)?;
     if parsed.pageid != outline.page_id
         || parsed.revid != outline.revision_id
@@ -277,7 +277,7 @@ pub(crate) fn links(
 
     let body = execute(send, request.finish()?, Operation::Links)?;
     let response: LinksResponse = decode(&body, Operation::Links)?;
-    check_api_error(response.error.as_ref(), Operation::Links, had_cursor)?;
+    check_api_error(response.errors.first(), Operation::Links, had_cursor)?;
     let query = response.query.ok_or_else(error::upstream_error)?;
     let page = one_page(query.pages, Operation::Links)?;
     if page.missing || page.ns != 0 {
@@ -330,7 +330,7 @@ fn fetch_outline(
         .pair("titles", requested_title);
     let body = execute(send, resolve.finish()?, Operation::Outline)?;
     let response: ResolveResponse = decode(&body, Operation::Outline)?;
-    check_api_error(response.error.as_ref(), Operation::Outline, false)?;
+    check_api_error(response.errors.first(), Operation::Outline, false)?;
     let query = response.query.ok_or_else(error::parse_failed)?;
     let page = one_page(query.pages, Operation::Outline)?;
     if page.missing || page.ns != 0 {
@@ -346,7 +346,7 @@ fn fetch_outline(
         .pair("prop", "sections|revid");
     let body = execute(send, parse.finish()?, Operation::Outline)?;
     let response: OutlineResponse = decode(&body, Operation::Outline)?;
-    check_api_error(response.error.as_ref(), Operation::Outline, false)?;
+    check_api_error(response.errors.first(), Operation::Outline, false)?;
     let parsed = response.parse.ok_or_else(error::parse_failed)?;
     if parsed.pageid != page_id || parsed.revid != revision_id || parsed.title != title {
         return Err(error::parse_failed());
@@ -689,7 +689,7 @@ struct ApiFailure {
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
     #[serde(default)]
-    error: Option<ApiFailure>,
+    errors: Vec<ApiFailure>,
     #[serde(default)]
     query: Option<SearchQuery>,
     #[serde(rename = "continue", default)]
@@ -720,7 +720,7 @@ struct RawSearchResult {
 #[derive(Debug, Deserialize)]
 struct PageResponse {
     #[serde(default)]
-    error: Option<ApiFailure>,
+    errors: Vec<ApiFailure>,
     #[serde(default)]
     query: Option<PageQuery>,
 }
@@ -771,7 +771,7 @@ struct RawPage {
 #[derive(Debug, Deserialize)]
 struct ResolveResponse {
     #[serde(default)]
-    error: Option<ApiFailure>,
+    errors: Vec<ApiFailure>,
     #[serde(default)]
     query: Option<ResolveQuery>,
 }
@@ -796,7 +796,7 @@ struct RawResolvedPage {
 #[derive(Debug, Deserialize)]
 struct OutlineResponse {
     #[serde(default)]
-    error: Option<ApiFailure>,
+    errors: Vec<ApiFailure>,
     #[serde(default)]
     parse: Option<RawOutline>,
 }
@@ -828,7 +828,7 @@ struct ResolvedOutline {
 #[derive(Debug, Deserialize)]
 struct SectionResponse {
     #[serde(default)]
-    error: Option<ApiFailure>,
+    errors: Vec<ApiFailure>,
     #[serde(default)]
     parse: Option<RawParsedSection>,
 }
@@ -844,7 +844,7 @@ struct RawParsedSection {
 #[derive(Debug, Deserialize)]
 struct LinksResponse {
     #[serde(default)]
-    error: Option<ApiFailure>,
+    errors: Vec<ApiFailure>,
     #[serde(default)]
     query: Option<LinksQuery>,
     #[serde(rename = "continue", default)]
@@ -1155,7 +1155,7 @@ mod tests {
                 "not_found",
             ),
             (
-                json!({"error": {"code": "missingtitle", "info": "not found"}}),
+                json!({"errors": [{"code": "missingtitle", "text": "not found", "module": "main"}]}),
                 "not_found",
             ),
         ] {
@@ -1176,7 +1176,7 @@ mod tests {
         let error = invoke_with(
             &capability("wikipedia_section"),
             json!({"title": "Deleted Page", "section_index": "1"}),
-            |_| response(br#"{"error":{"code":"missingtitle"}}"#.to_vec()),
+            |_| response(br#"{"errors":[{"code":"missingtitle","text":"x","module":"main"}]}"#.to_vec()),
         )
         .expect_err("missing section page fails during resolution");
         assert_eq!(error.code(), "not_found");
@@ -1418,7 +1418,7 @@ mod tests {
         assert_eq!(malformed.code(), "parse_failed");
 
         let maxlag = invoke_with(&capability("wikipedia_page"), input.clone(), |_| {
-            response(br#"{"error":{"code":"maxlag","info":"private detail"}}"#.to_vec())
+            response(br#"{"errors":[{"code":"maxlag","text":"private detail","module":"main"}]}"#.to_vec())
         })
         .expect_err("API maxlag fails");
         assert_eq!(maxlag.code(), "maxlag");
@@ -1428,6 +1428,30 @@ mod tests {
         })
         .expect_err("oversized body fails");
         assert_eq!(oversized.code(), "response_too_large");
+    }
+
+    #[test]
+    fn the_live_errors_array_is_classified_for_every_verb() {
+        let maxlag = br#"{"errors":[{"code":"maxlag","text":"Waiting for 10.0.0.1: 6 seconds lagged.","module":"main"}],"docref":"See https://en.wikipedia.org/w/api.php"}"#;
+        for (name, input) in [
+            ("wikipedia_page", json!({"title": "Ada Lovelace"})),
+            ("wikipedia_search", json!({"query": "ada"})),
+            ("wikipedia_links", json!({"title": "Ada Lovelace"})),
+            ("wikipedia_outline", json!({"title": "Ada Lovelace"})),
+        ] {
+            let error = invoke_with(&capability(name), input, |_| response(maxlag.to_vec()))
+                .expect_err("lagged replica fails");
+            assert_eq!(error.code(), "maxlag", "{name}");
+        }
+
+        let busy = br#"{"errors":[{"code":"cirrussearch-too-busy-error","text":"busy","module":"query+search"}]}"#;
+        let error = invoke_with(
+            &capability("wikipedia_search"),
+            json!({"query": "ada"}),
+            |_| response(busy.to_vec()),
+        )
+        .expect_err("busy search fails");
+        assert_eq!(error.code(), "rate_limited");
     }
 
     fn assert_standard_request(request: &Request) {
