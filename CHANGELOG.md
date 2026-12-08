@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.2] - 2026-12-08
+
+### Fixed
+
+- wikipedia reads Wikipedia's errors array, so maxlag, rate limits, bad cursors and invalid queries get their own codes instead of upstream_error or parse_failed.
+- wikipedia outline skips headings Wikipedia gives no section index, instead of failing the whole outline.
+- A title Wikipedia rejects is reported as invalid_title instead of upstream_error.
+- serde_json 1.0.157 clears RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+
 ## [0.8.1] - 2026-12-06
 
 - Update the SDK and test harness to Dekopon 0.106.0 and patched Wasmtime.
