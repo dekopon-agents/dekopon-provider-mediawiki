@@ -119,7 +119,11 @@ pub(crate) fn page(
     check_api_error(response.errors.first(), Operation::Page, false)?;
     let query = response.query.ok_or_else(error::upstream_error)?;
     let page = one_page(query.pages, Operation::Page)?;
-    if page.missing || page.ns != 0 {
+    if page.invalid {
+        return Err(error::invalid_title());
+    }
+    let ns = page.ns.ok_or_else(|| error::malformed(Operation::Page))?;
+    if page.missing || ns != 0 {
         return Err(error::not_found());
     }
     let page_id = positive(page.pageid, Operation::Page)?;
@@ -285,7 +289,11 @@ pub(crate) fn links(
     check_api_error(response.errors.first(), Operation::Links, had_cursor)?;
     let query = response.query.ok_or_else(error::upstream_error)?;
     let page = one_page(query.pages, Operation::Links)?;
-    if page.missing || page.ns != 0 {
+    if page.invalid {
+        return Err(error::invalid_title());
+    }
+    let ns = page.ns.ok_or_else(|| error::malformed(Operation::Links))?;
+    if page.missing || ns != 0 {
         return Err(error::not_found());
     }
     let page_id = positive(page.pageid, Operation::Links)?;
@@ -338,7 +346,13 @@ fn fetch_outline(
     check_api_error(response.errors.first(), Operation::Outline, false)?;
     let query = response.query.ok_or_else(error::parse_failed)?;
     let page = one_page(query.pages, Operation::Outline)?;
-    if page.missing || page.ns != 0 {
+    if page.invalid {
+        return Err(error::invalid_title());
+    }
+    let ns = page
+        .ns
+        .ok_or_else(|| error::malformed(Operation::Outline))?;
+    if page.missing || ns != 0 {
         return Err(error::not_found());
     }
     let page_id = positive(page.pageid, Operation::Outline)?;
@@ -759,10 +773,13 @@ struct RawPageProps {
 struct RawPage {
     #[serde(default)]
     pageid: Option<u64>,
-    ns: i32,
+    #[serde(default)]
+    ns: Option<i32>,
     title: String,
     #[serde(default)]
     missing: bool,
+    #[serde(default)]
+    invalid: bool,
     #[serde(default)]
     lastrevid: Option<u64>,
     #[serde(default)]
@@ -790,10 +807,13 @@ struct ResolveQuery {
 struct RawResolvedPage {
     #[serde(default)]
     pageid: Option<u64>,
-    ns: i32,
+    #[serde(default)]
+    ns: Option<i32>,
     title: String,
     #[serde(default)]
     missing: bool,
+    #[serde(default)]
+    invalid: bool,
     #[serde(default)]
     lastrevid: Option<u64>,
 }
@@ -865,10 +885,13 @@ struct LinksQuery {
 struct RawLinksPage {
     #[serde(default)]
     pageid: Option<u64>,
-    ns: i32,
+    #[serde(default)]
+    ns: Option<i32>,
     title: String,
     #[serde(default)]
     missing: bool,
+    #[serde(default)]
+    invalid: bool,
     #[serde(default)]
     links: Option<Vec<RawLink>>,
 }
@@ -1181,7 +1204,11 @@ mod tests {
         let error = invoke_with(
             &capability("wikipedia_section"),
             json!({"title": "Deleted Page", "section_index": "1"}),
-            |_| response(br#"{"errors":[{"code":"missingtitle","text":"x","module":"main"}]}"#.to_vec()),
+            |_| {
+                response(
+                    br#"{"errors":[{"code":"missingtitle","text":"x","module":"main"}]}"#.to_vec(),
+                )
+            },
         )
         .expect_err("missing section page fails during resolution");
         assert_eq!(error.code(), "not_found");
@@ -1423,7 +1450,10 @@ mod tests {
         assert_eq!(malformed.code(), "parse_failed");
 
         let maxlag = invoke_with(&capability("wikipedia_page"), input.clone(), |_| {
-            response(br#"{"errors":[{"code":"maxlag","text":"private detail","module":"main"}]}"#.to_vec())
+            response(
+                br#"{"errors":[{"code":"maxlag","text":"private detail","module":"main"}]}"#
+                    .to_vec(),
+            )
         })
         .expect_err("API maxlag fails");
         assert_eq!(maxlag.code(), "maxlag");
@@ -1482,6 +1512,18 @@ mod tests {
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0]["index"], "1");
         assert_eq!(output["truncated"], false);
+    }
+
+    #[test]
+    fn an_invalid_title_reported_by_wikipedia_is_invalid_title() {
+        let invalid = br#"{"batchcomplete":true,"query":{"pages":[{"title":"A[b]","invalidreason":{"code":"title-invalid-characters","text":"bad"},"invalid":true}]}}"#;
+        for name in ["wikipedia_page", "wikipedia_outline", "wikipedia_links"] {
+            let error = invoke_with(&capability(name), json!({"title": "A[b]"}), |_| {
+                response(invalid.to_vec())
+            })
+            .expect_err("invalid title fails");
+            assert_eq!(error.code(), "invalid_title", "{name}");
+        }
     }
 
     fn assert_standard_request(request: &Request) {
