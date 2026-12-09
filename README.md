@@ -72,7 +72,7 @@ Repeat `--section-index` to read up to 10 sections in one call; several indexes 
 
 ```sh
 wikipedia section --title "Ada Lovelace" --section-index 1 --section-index 2
-# {"title":"Ada Lovelace","page_id":974,"revision_id":...,"sections":[{"index":"1","heading":"Biography",...},{"index":"2",...}],"truncated":false}
+# {"title":"Ada Lovelace","pageId":974,"revisionId":...,"sections":[{"index":"1","heading":"Biography",...},{"index":"2",...}],"truncated":false}
 ```
 
 Links paginate like search:

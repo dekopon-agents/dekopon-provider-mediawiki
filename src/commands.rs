@@ -729,8 +729,6 @@ Options:
         assert_eq!(section["heading"], "Biography");
     }
 
-    /// Ten repeated indexes propose one call; an eleventh is a usage error, so nothing is authorized
-    /// or fetched.
     #[test]
     fn section_index_repeats_up_to_ten_times() {
         let mut words = vec!["section", "--title", "Ada Lovelace"];
@@ -757,7 +755,6 @@ Options:
         }
     }
 
-    /// Two indexes copied out of one outline read both sections from a single title lookup.
     #[test]
     fn outline_then_several_sections_round_trip_with_one_lookup() {
         let (output, uris) = round_trip(

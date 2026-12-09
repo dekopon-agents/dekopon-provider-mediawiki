@@ -1039,6 +1039,7 @@ struct SectionOutput {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SectionsOutput {
     title: String,
     page_id: u64,
@@ -1397,7 +1398,6 @@ mod tests {
         assert!(error.message().contains("`wikipedia outline`"));
     }
 
-    /// One index keeps the output the provider gave before several could be read, byte for byte.
     #[test]
     fn one_index_and_outline_outputs_are_unchanged_byte_for_byte() {
         let mut calls = 0;
@@ -1447,7 +1447,6 @@ mod tests {
         );
     }
 
-    /// A four-section outline of Ada Lovelace at the fixture revision.
     fn four_section_outline() -> Vec<u8> {
         serde_json::to_vec(&json!({"parse": {
             "title": "Ada Lovelace", "pageid": 974, "revid": 1370153024,
@@ -1460,7 +1459,6 @@ mod tests {
         .expect("fixture serializes")
     }
 
-    /// One section of Ada Lovelace at the fixture revision whose plaintext is `text`.
     fn section_body(text: &str) -> Vec<u8> {
         serde_json::to_vec(&json!({"parse": {
             "title": "Ada Lovelace", "pageid": 974, "revid": 1370153024,
@@ -1502,10 +1500,11 @@ mod tests {
             );
         }
         assert_eq!(output["title"], "Ada Lovelace");
-        assert_eq!(output["page_id"], 974);
-        assert_eq!(output["revision_id"], 1370153024_u64);
+        assert_eq!(output["pageId"], 974);
+        assert_eq!(output["revisionId"], 1370153024_u64);
         assert_eq!(output["truncated"], false);
         assert!(output.get("index").is_none() && output.get("heading").is_none());
+        assert!(output.get("page_id").is_none() && output.get("revision_id").is_none());
         let sections = output["sections"].as_array().expect("sections");
         let read: Vec<_> = sections
             .iter()
@@ -1520,7 +1519,7 @@ mod tests {
             ]
         );
         for section in sections {
-            assert!(section.get("title").is_none() && section.get("page_id").is_none());
+            assert!(section.get("title").is_none() && section.get("pageId").is_none());
             assert_eq!(section["truncated"], false);
         }
         assert_eq!(
