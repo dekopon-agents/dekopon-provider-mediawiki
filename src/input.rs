@@ -16,6 +16,7 @@ pub(crate) const DEFAULT_OUTLINE_SECTIONS: usize = 30;
 pub(crate) const MAX_OUTLINE_SECTIONS: usize = 60;
 pub(crate) const DEFAULT_SECTION_CHARS: usize = 3_000;
 pub(crate) const MAX_SECTION_CHARS: usize = 8_000;
+pub(crate) const MAX_SECTION_INDEXES: usize = 10;
 // Twenty remains below the 14,000-byte projection budget even when every 255-byte title
 // consists entirely of JSON-escaped bytes and the cursor consumes its full 2 KiB allowance.
 pub(crate) const DEFAULT_LINK_LIMIT: usize = 20;
@@ -67,13 +68,30 @@ pub struct SectionInput {
     /// The title used for `wikipedia outline`.
     #[schemars(length(min = 1, max = 255))]
     pub(crate) title: String,
-    /// Copy the index exactly from `wikipedia outline`; headings are not selectors.
-    #[schemars(length(min = 1, max = 32))]
-    pub(crate) section_index: String,
-    /// Maximum Unicode characters in the selected section plaintext.
+    /// One index copied exactly from `wikipedia outline`, or up to 10 distinct ones read in order; headings are not selectors.
+    pub(crate) section_index: SectionIndex,
+    /// Maximum Unicode characters in each selected section's plaintext.
     #[serde(default = "default_section_chars")]
     #[schemars(range(min = 1, max = 8000))]
     pub(crate) max_chars: usize,
+}
+
+// One index stays a string on the wire, as it was before several could be read at once, so a
+// single-section proposal is unchanged; several travel as an array.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum SectionIndex {
+    One(#[schemars(length(min = 1, max = 32))] String),
+    Many(#[schemars(length(min = 1, max = 10), inner(length(min = 1, max = 32)))] Vec<String>),
+}
+
+impl SectionIndex {
+    pub(crate) fn as_slice(&self) -> &[String] {
+        match self {
+            Self::One(index) => std::slice::from_ref(index),
+            Self::Many(indexes) => indexes,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -117,7 +135,16 @@ pub(crate) fn parse_outline(value: Value) -> Result<OutlineInput, ProviderError>
 pub(crate) fn parse_section(value: Value) -> Result<SectionInput, ProviderError> {
     let input: SectionInput = decode(value)?;
     validate_title(&input.title)?;
-    validate_section_index(&input.section_index)?;
+    let indexes = input.section_index.as_slice();
+    if !(1..=MAX_SECTION_INDEXES).contains(&indexes.len()) {
+        return Err(error::section_index_count());
+    }
+    for (position, index) in indexes.iter().enumerate() {
+        validate_section_index(index)?;
+        if indexes[..position].contains(index) {
+            return Err(error::repeated_section_index());
+        }
+    }
     validate_limit(input.max_chars, MAX_SECTION_CHARS)?;
     Ok(input)
 }
@@ -255,6 +282,10 @@ mod tests {
             let error = parse_section(json!({"title": "Ada Lovelace", "section_index": index}))
                 .expect_err("index must fail");
             assert_eq!(error.code(), "invalid_input");
+            let error =
+                parse_section(json!({"title": "Ada Lovelace", "section_index": ["1", index]}))
+                    .expect_err("every listed index must pass the same check");
+            assert_eq!(error.code(), "invalid_input");
         }
     }
 
@@ -280,6 +311,9 @@ mod tests {
             }))
             .is_err()
         );
+        let indexes: Vec<String> = (1..=11).map(|index| index.to_string()).collect();
+        assert!(parse_section(json!({"title": "Ada", "section_index": indexes[..10]})).is_ok());
+        assert!(parse_section(json!({"title": "Ada", "section_index": indexes})).is_err());
         assert!(parse_links(json!({"title": "Ada", "limit": 20})).is_ok());
         assert!(parse_links(json!({"title": "Ada", "limit": 21})).is_err());
     }

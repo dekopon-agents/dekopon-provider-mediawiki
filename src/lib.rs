@@ -81,7 +81,7 @@ const LINKS: &str = "mediawiki.links";
 impl Provider for MediaWiki {
     const ID: &'static str = "mediawiki";
     const COMMAND_WORDS: &'static [&'static str] = &["wikipedia"];
-    const DESCRIPTION: &'static str = "Five bounded read-only Wikipedia tools guiding search to a compact lead, outline, one section, and controlled links";
+    const DESCRIPTION: &'static str = "Five bounded read-only Wikipedia tools guiding search to a compact lead, outline, selected sections, and controlled links";
     type Args = commands::Wikipedia;
     type Capabilities = (Search, Page, Outline, Section, Links);
 
@@ -140,7 +140,7 @@ capability!(
 capability!(
     Outline,
     "outline",
-    "List a page's bounded table of contents; choose one returned index and pass it unchanged to `wikipedia section --section-index`",
+    "List a page's bounded table of contents; choose returned indexes and pass each unchanged to `wikipedia section --section-index`",
     input::OutlineInput,
     input::parse_outline,
     api::outline
@@ -148,7 +148,7 @@ capability!(
 capability!(
     Section,
     "section",
-    "Retrieve exactly one bounded section selected from `wikipedia outline` and pinned to the resolved revision; never dumps a whole article",
+    "Retrieve up to 10 bounded sections selected from `wikipedia outline`, one per repeated `--section-index`, all pinned to one resolved revision; never dumps a whole article",
     input::SectionInput,
     input::parse_section,
     api::section

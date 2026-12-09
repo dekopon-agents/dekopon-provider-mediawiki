@@ -15,10 +15,11 @@ use dekopon_provider_sdk::clap::{Args, Parser, Subcommand};
 use dekopon_provider_sdk::provider::{Proposal, Usage};
 use serde_json::{Value, json};
 
+use crate::error::SECTION_INDEX_COUNT;
 use crate::input::{
     DEFAULT_LINK_LIMIT, DEFAULT_OUTLINE_SECTIONS, DEFAULT_PAGE_CHARS, DEFAULT_SEARCH_LIMIT,
     DEFAULT_SECTION_CHARS, MAX_LINK_LIMIT, MAX_OUTLINE_SECTIONS, MAX_PAGE_CHARS, MAX_SEARCH_LIMIT,
-    MAX_SECTION_CHARS,
+    MAX_SECTION_CHARS, MAX_SECTION_INDEXES,
 };
 use crate::{
     Links as LinksCapability, MediaWiki, Outline as OutlineCapability, Page as PageCapability,
@@ -32,7 +33,7 @@ Start with search, read a lead with page, and go deeper with outline, then secti
   wikipedia search Ada Lovelace
   wikipedia page --title \"Ada Lovelace\"
   wikipedia outline --title \"Ada Lovelace\"
-  wikipedia section --title \"Ada Lovelace\" --section-index 1";
+  wikipedia section --title \"Ada Lovelace\" --section-index 1 --section-index 2";
 
 // The `wikipedia` tree, declared once and rendered by clap. Plain comments, not doc comments: clap
 // renders a doc comment as the `about` line above `Usage:`.
@@ -58,7 +59,7 @@ enum Verb {
     Page(Page),
     /// List one page's sections, each with an index for section
     Outline(Outline),
-    /// Read exactly one section of a page, by an index copied from outline
+    /// Read up to 10 sections of a page, by indexes copied from outline
     Section(Section),
     /// List a page's article links, one bounded page at a time
     Links(Links),
@@ -102,16 +103,18 @@ struct Outline {
 }
 
 // `--section-index` stays a string, on the flag and on the wire: it is copied out of outline's
-// output, never computed, and `invoke` rejects anything outline could not have issued.
+// output, never computed, and `invoke` rejects anything outline could not have issued. Repeating
+// it reads several sections from one title lookup; one index still travels as a string, several
+// as an array.
 #[derive(Args)]
 struct Section {
     /// The title outline was run with
     #[arg(long, value_name = "TITLE", allow_hyphen_values = true)]
     title: String,
-    /// One sections[].index from outline, copied unchanged
-    #[arg(long, value_name = "INDEX")]
-    section_index: String,
-    /// Most characters of section text, 1 to 8000
+    /// A sections[].index from outline, copied unchanged; repeat for up to 10 sections
+    #[arg(long, value_name = "INDEX", required = true)]
+    section_index: Vec<String>,
+    /// Most characters of each section's text, 1 to 8000
     #[arg(long, value_name = "N", default_value_t = DEFAULT_SECTION_CHARS, value_parser = from_one_to(MAX_SECTION_CHARS))]
     max_chars: usize,
 }
@@ -164,14 +167,23 @@ pub(crate) fn propose(
                 "max_sections": outline.max_sections,
             }),
         ),
-        Verb::Section(section) => (
-            "section",
-            json!({
-                "title": section.title,
-                "section_index": section.section_index,
-                "max_chars": section.max_chars,
-            }),
-        ),
+        Verb::Section(section) => {
+            if section.section_index.len() > MAX_SECTION_INDEXES {
+                return Err(Usage::new(SECTION_INDEX_COUNT));
+            }
+            let section_index = match <[String; 1]>::try_from(section.section_index) {
+                Ok([index]) => Value::String(index),
+                Err(indexes) => json!(indexes),
+            };
+            (
+                "section",
+                json!({
+                    "title": section.title,
+                    "section_index": section_index,
+                    "max_chars": section.max_chars,
+                }),
+            )
+        }
         Verb::Links(links) => (
             "links",
             with_cursor(
@@ -232,6 +244,10 @@ mod tests {
             stderr: String,
             status: u8,
         },
+        Failed {
+            code: String,
+            message: String,
+        },
     }
     fn run(argv: &[String], _stdin: Option<&str>) -> Result<CommandRun, ProviderError> {
         match provider::command::<crate::MediaWiki>(argv, false) {
@@ -250,13 +266,18 @@ mod tests {
                 stderr,
                 status,
             }),
-            other => panic!("unexpected command outcome: {other:?}"),
+            CommandRunOutcome::Failed { error } => Ok(CommandRun::Failed {
+                code: error.code,
+                message: error.message,
+            }),
         }
     }
     use serde_json::{Value, json};
 
+    use crate::error::SECTION_INDEX_COUNT;
     use crate::input::{
         MAX_LINK_LIMIT, MAX_OUTLINE_SECTIONS, MAX_PAGE_CHARS, MAX_SEARCH_LIMIT, MAX_SECTION_CHARS,
+        MAX_SECTION_INDEXES,
     };
     use crate::{LINKS, MediaWiki, OUTLINE, PAGE, SEARCH, SECTION, invoke_with};
 
@@ -268,7 +289,7 @@ Commands:
   search   Start here: find page titles that match a phrase
   page     Read one page's compact lead, by an exact title from search
   outline  List one page's sections, each with an index for section
-  section  Read exactly one section of a page, by an index copied from outline
+  section  Read up to 10 sections of a page, by indexes copied from outline
   links    List a page's article links, one bounded page at a time
   help     Print this message or the help of the given subcommand(s)
 
@@ -280,7 +301,7 @@ Start with search, read a lead with page, and go deeper with outline, then secti
   wikipedia search Ada Lovelace
   wikipedia page --title "Ada Lovelace"
   wikipedia outline --title "Ada Lovelace"
-  wikipedia section --title "Ada Lovelace" --section-index 1
+  wikipedia section --title "Ada Lovelace" --section-index 1 --section-index 2
 "#;
 
     const SEARCH_HELP: &str = "Start here: find page titles that match a phrase
@@ -316,14 +337,14 @@ Options:
   -h, --help              Print help
 ";
 
-    const SECTION_HELP: &str = "Read exactly one section of a page, by an index copied from outline
+    const SECTION_HELP: &str = "Read up to 10 sections of a page, by indexes copied from outline
 
 Usage: wikipedia section [OPTIONS] --title <TITLE> --section-index <INDEX>
 
 Options:
       --title <TITLE>          The title outline was run with
-      --section-index <INDEX>  One sections[].index from outline, copied unchanged
-      --max-chars <N>          Most characters of section text, 1 to 8000 [default: 3000]
+      --section-index <INDEX>  A sections[].index from outline, copied unchanged; repeat for up to 10 sections
+      --max-chars <N>          Most characters of each section's text, 1 to 8000 [default: 3000]
   -h, --help                   Print help
 ";
 
@@ -534,7 +555,7 @@ Options:
     /// with its default filled in.
     #[test]
     fn flags_propose_the_snake_case_input_fields() {
-        let cases: [(&[&str], &str, Value); 9] = [
+        let cases: [(&[&str], &str, Value); 10] = [
             (
                 &["search", "Ada", "Lovelace"],
                 SEARCH,
@@ -590,6 +611,19 @@ Options:
                 ],
                 SECTION,
                 json!({"title": "Ada Lovelace", "section_index": "T-1", "max_chars": 3000}),
+            ),
+            (
+                &[
+                    "section",
+                    "--title",
+                    "Ada Lovelace",
+                    "--section-index",
+                    "3",
+                    "--section-index",
+                    "1",
+                ],
+                SECTION,
+                json!({"title": "Ada Lovelace", "section_index": ["3", "1"], "max_chars": 3000}),
             ),
             (
                 &["links", "--title", "Ada Lovelace"],
@@ -693,6 +727,58 @@ Options:
         assert!(uris[2].contains(&format!("section={index}")), "{}", uris[2]);
         assert_eq!(section["index"], index);
         assert_eq!(section["heading"], "Biography");
+    }
+
+    #[test]
+    fn section_index_repeats_up_to_ten_times() {
+        let mut words = vec!["section", "--title", "Ada Lovelace"];
+        let indexes: Vec<String> = (1..=MAX_SECTION_INDEXES + 1)
+            .map(|index| index.to_string())
+            .collect();
+        for index in &indexes[..MAX_SECTION_INDEXES] {
+            words.extend(["--section-index", index]);
+        }
+        let invocation = proposal(&words);
+        assert_eq!(invocation.capability.as_str(), SECTION);
+        assert_eq!(
+            invocation.input["section_index"],
+            json!(indexes[..MAX_SECTION_INDEXES])
+        );
+
+        words.extend(["--section-index", &indexes[MAX_SECTION_INDEXES]]);
+        match run(&argv(&words), None).expect("an eleventh index is answered") {
+            CommandRun::Failed { code, message } => {
+                assert_eq!(code, "usage");
+                assert_eq!(message, SECTION_INDEX_COUNT);
+            }
+            other => panic!("expected a usage failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn outline_then_several_sections_round_trip_with_one_lookup() {
+        let (output, uris) = round_trip(
+            &[
+                "section",
+                "--title",
+                "Ada Lovelace",
+                "--section-index",
+                "1",
+                "--section-index",
+                "2",
+            ],
+            &[
+                fixture("outline-resolve"),
+                fixture("outline"),
+                fixture("section"),
+                fixture("section"),
+            ],
+        );
+        assert!(uris[2].contains("&section=1&"), "{}", uris[2]);
+        assert!(uris[3].contains("&section=2&"), "{}", uris[3]);
+        assert_eq!(output["sections"][0]["heading"], "Biography");
+        assert_eq!(output["sections"][1]["heading"], "Childhood");
+        assert_eq!(output["truncated"], false);
     }
 
     /// A cursor copied out of one links output into the next argv reaches `invoke` unchanged and

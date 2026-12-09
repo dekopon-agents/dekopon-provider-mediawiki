@@ -95,6 +95,20 @@ pub(crate) fn invalid_section_index() -> ProviderError {
     )
 }
 
+pub(crate) const SECTION_INDEX_COUNT: &str =
+    "give --section-index 1 to 10 times; read further sections with another call";
+
+pub(crate) fn section_index_count() -> ProviderError {
+    ProviderError::new("invalid_input", SECTION_INDEX_COUNT)
+}
+
+pub(crate) fn repeated_section_index() -> ProviderError {
+    ProviderError::new(
+        "no_such_section",
+        "--section-index was given twice; give each index from `wikipedia outline` once",
+    )
+}
+
 pub(crate) fn not_found() -> ProviderError {
     ProviderError::new(
         "not_found",
