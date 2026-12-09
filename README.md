@@ -7,14 +7,14 @@ The path is intentionally small and sequential:
 1. `wikipedia search` (`mediawiki.search`) — find candidate titles;
 2. `wikipedia page` (`mediawiki.page`) — read a compact canonical lead and identity;
 3. `wikipedia outline` (`mediawiki.outline`) — choose a section index;
-4. `wikipedia section` (`mediawiki.section`) — retrieve exactly that revision-pinned section;
+4. `wikipedia section` (`mediawiki.section`) — retrieve up to 10 of those sections, one per repeated `--section-index`, pinned to one revision;
 5. `wikipedia links` (`mediawiki.links`) — paginate main-namespace links for controlled follow-up.
 
 There is no generic API/URL tool, whole-article dump, HTML, wikitext, references, categories, backlinks, images, random-page operation, Wikidata expansion, write operation, or sixth capability.
 
 ## Context safety
 
-Inputs and outputs are bounded in native code, not only JSON Schema. Search returns at most 10 results; leads at most 1,200 characters; outlines at most 60 entries; one section at most 8,000 characters; and links at most 20 entries from one API page. The 20-link cap is proven against 255-byte fully JSON-escaped titles plus a full 2 KiB cursor. Snippets and HTML-derived text are DOM-decoded plaintext with iterative node/depth limits. Math is projected from bounded TeX or formula alt text without fetching resources; an unavailable formula becomes `[formula omitted]` and marks truncation where the output supports it. Upstream bodies stop at 1 MiB, projected JSON stays below 14,000 bytes, and streamed stdout remains below 16,384 bytes, including four-byte Unicode and JSON escaping.
+Inputs and outputs are bounded in native code, not only JSON Schema. Search returns at most 10 results; leads at most 1,200 characters; outlines at most 60 entries; each section at most 8,000 characters, and at most 10 sections per call; and links at most 20 entries from one API page. The 20-link cap is proven against 255-byte fully JSON-escaped titles plus a full 2 KiB cursor. Snippets and HTML-derived text are DOM-decoded plaintext with iterative node/depth limits. Math is projected from bounded TeX or formula alt text without fetching resources; an unavailable formula becomes `[formula omitted]` and marks truncation where the output supports it. Upstream bodies stop at 1 MiB, projected JSON stays below 14,000 bytes, and streamed stdout remains below 16,384 bytes, including four-byte Unicode and JSON escaping.
 
 Pagination performs one API page per invocation and never drains continuation automatically. Opaque cursors are request-bound, at most 2 KiB, and stop after ten continuation depths. `pagination_capped: true` with `next_cursor: null` means Wikipedia still advertised another page but the provider depth cap stopped traversal; `false` with a null cursor means natural exhaustion. Cursors are deliberately **not** claimed to be authenticated or expiring: the current guest ABI supplies no host key or clock.
 
@@ -34,7 +34,7 @@ Commands:
   search   Start here: find page titles that match a phrase
   page     Read one page's compact lead, by an exact title from search
   outline  List one page's sections, each with an index for section
-  section  Read exactly one section of a page, by an index copied from outline
+  section  Read up to 10 sections of a page, by indexes copied from outline
   links    List a page's article links, one bounded page at a time
   help     Print this message or the help of the given subcommand(s)
 
@@ -46,7 +46,7 @@ Start with search, read a lead with page, and go deeper with outline, then secti
   wikipedia search Ada Lovelace
   wikipedia page --title "Ada Lovelace"
   wikipedia outline --title "Ada Lovelace"
-  wikipedia section --title "Ada Lovelace" --section-index 1
+  wikipedia section --title "Ada Lovelace" --section-index 1 --section-index 2
 ```
 
 `search` takes its phrase as operands, so quoting is optional. Every other verb takes `--title`, copied from an earlier result.
@@ -59,12 +59,20 @@ wikipedia search Ada Lovelace --limit 3 --cursor CURSOR
 wikipedia page --title "Ada Lovelace" --max-chars 1200
 ```
 
-Outline, then section: copy one `sections[].index` from a fresh outline into `--section-index`, unchanged. It is a string on the wire, and `section` checks it against the page's current revision before reading that section from the same revision.
+Outline, then section: copy a `sections[].index` from a fresh outline into `--section-index`, unchanged. It is a string on the wire, and `section` checks it against the page's current revision before reading that section from the same revision.
 
 ```sh
 wikipedia outline --title "Ada Lovelace" --max-sections 20
 # {"sections":[{"index":"1","title":"Biography",...}],...}
 wikipedia section --title "Ada Lovelace" --section-index 1 --max-chars 3000
+# {"title":"Ada Lovelace","page_id":974,"revision_id":...,"index":"1","heading":"Biography","text":...,"url":...,"truncated":false}
+```
+
+Repeat `--section-index` to read up to 10 sections in one call; several indexes travel as an array of strings. The call resolves the title and lists the sections once, then reads each index in the order given from that revision, so k sections cost 2 + k requests. A repeated or unknown index fails the whole call with `no-such-section` before any section is read. `--max-chars` applies to each section, and the output keeps its 14,000-byte limit: sections are added in order while they fit, the first that does not fit is dropped, later indexes are not read, and the top-level `truncated` is `true`, so ask again for the indexes that did not come back. A first section too large on its own is shortened instead and fills the output. Each section keeps its own `truncated` for shortened text.
+
+```sh
+wikipedia section --title "Ada Lovelace" --section-index 1 --section-index 2
+# {"title":"Ada Lovelace","page_id":974,"revision_id":...,"sections":[{"index":"1","heading":"Biography",...},{"index":"2",...}],"truncated":false}
 ```
 
 Links paginate like search:
@@ -114,14 +122,14 @@ Options:
   -h, --help              Print help
 
 $ wikipedia section --help
-Read exactly one section of a page, by an index copied from outline
+Read up to 10 sections of a page, by indexes copied from outline
 
 Usage: wikipedia section [OPTIONS] --title <TITLE> --section-index <INDEX>
 
 Options:
       --title <TITLE>          The title outline was run with
-      --section-index <INDEX>  One sections[].index from outline, copied unchanged
-      --max-chars <N>          Most characters of section text, 1 to 8000 [default: 3000]
+      --section-index <INDEX>  A sections[].index from outline, copied unchanged; repeat for up to 10 sections
+      --max-chars <N>          Most characters of each section's text, 1 to 8000 [default: 3000]
   -h, --help                   Print help
 
 $ wikipedia links --help
@@ -207,13 +215,13 @@ constraintSets:
       http:
         allowedHosts: [en.wikipedia.org]
         allowedMethods: [GET]
-        maxRequests: 3
+        maxRequests: 12
         maxRequestBytes: 16384
         maxResponseBytes: 1048576
         allowPlaintextLoopback: false
 ```
 
-When changing the base, have the owner update the exact broker host grant for every affected capability. Do not configure credentials: the guest never sets `authorization`, and Wikipedia reads are public. Add ordinary deny-by-default Cedar permits for only the principals and capability actions that should use these tools. Constraint sets and Cedar stay per capability: `wikipedia section …` authorizes as `mediawiki.section`.
+When changing the base, have the owner update the exact broker host grant for every affected capability. Do not configure credentials: the guest never sets `authorization`, and Wikipedia reads are public. Add ordinary deny-by-default Cedar permits for only the principals and capability actions that should use these tools. Constraint sets and Cedar stay per capability: `wikipedia section …` authorizes as `mediawiki.section`. Its `maxRequests: 12` covers the title lookup, the section list and ten sections; a broker still at 3 serves only one index per call.
 
 HTTP imports are linked only by the broker. Nothing else links them, so the component is inert outside a broker that supplies `dekopon:http/client`.
 

@@ -216,49 +216,51 @@ pub(crate) fn section(
     send: Send<'_>,
 ) -> Result<serde_json::Value, ProviderError> {
     let outline = fetch_outline(send, base, &input.title)?;
-    let selected = outline
-        .sections
-        .into_iter()
-        .find(|section| section.index == input.section_index)
-        .ok_or_else(error::no_such_section)?;
-    let (heading, heading_truncated) = decode_heading(&selected.line, Operation::Section)?;
-    validate_anchor(&selected.anchor, Operation::Section)?;
+    // Every index is checked against the outline before any section is read, so a stale index
+    // costs no section request.
+    let mut selected = input
+        .section_index
+        .as_slice()
+        .iter()
+        .map(|index| select_section(&outline.sections, index))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let mut request = ApiRequest::new(base, "parse");
-    request
-        .pair("oldid", outline.revision_id.to_string())
-        .pair("section", &input.section_index)
-        .pair("prop", "text|revid");
-    let body = execute(send, request.finish()?, Operation::Section)?;
-    let response: SectionResponse = decode(&body, Operation::Section)?;
-    check_api_error(response.errors.first(), Operation::Section, false)?;
-    let parsed = response.parse.ok_or_else(error::parse_failed)?;
-    if parsed.pageid != outline.page_id
-        || parsed.revid != outline.revision_id
-        || parsed.title != outline.title
-        || parsed.pageid == 0
-        || parsed.revid == 0
-    {
-        return Err(error::parse_failed());
+    if selected.len() == 1 {
+        let section = read_section(send, base, &outline, selected.remove(0), input.max_chars)?;
+        let mut output = SectionOutput {
+            title: outline.title,
+            page_id: outline.page_id,
+            revision_id: outline.revision_id,
+            section,
+        };
+        shrink_section_to_fit(&mut output, |output| &mut output.section)?;
+        return budget::finish(&output);
     }
 
-    let rendered = render_html(&parsed.text)?;
-    let text = html_text::remove_repeated_heading(rendered.text, &heading);
-    let (text, text_truncated) =
-        budget::truncate_text(&text, input.max_chars, input.max_chars.saturating_mul(4));
-    let truncated = heading_truncated || rendered.truncated || text_truncated;
-    let url = page_url(base, &outline.title, Some(&selected.anchor))?;
-    let mut output = SectionOutput {
-        title: outline.title,
+    let mut output = SectionsOutput {
+        title: outline.title.clone(),
         page_id: outline.page_id,
         revision_id: outline.revision_id,
-        index: input.section_index,
-        heading,
-        text,
-        url,
-        truncated,
+        sections: Vec::with_capacity(selected.len()),
+        truncated: false,
     };
-    shrink_section_to_fit(&mut output)?;
+    for selected in selected {
+        let section = read_section(send, base, &outline, selected, input.max_chars)?;
+        output.sections.push(section);
+        if budget::projected_fits(&output) {
+            continue;
+        }
+        // As in outline, the first section that does not fit is dropped with every later index,
+        // and no later section is read. A first section that overflows alone shrinks instead, as
+        // the one-index path does, and then fills the output.
+        if output.sections.len() > 1 {
+            output.sections.pop();
+        } else {
+            shrink_section_to_fit(&mut output, |output| &mut output.sections[0])?;
+        }
+        output.truncated = true;
+        break;
+    }
     budget::finish(&output)
 }
 
@@ -375,6 +377,71 @@ fn fetch_outline(
         page_id,
         revision_id,
         sections: parsed.sections,
+    })
+}
+
+struct SelectedSection<'a> {
+    index: &'a str,
+    heading: String,
+    heading_truncated: bool,
+    anchor: &'a str,
+}
+
+fn select_section<'a>(
+    sections: &'a [RawSection],
+    index: &str,
+) -> Result<SelectedSection<'a>, ProviderError> {
+    let selected = sections
+        .iter()
+        .find(|section| section.index == index)
+        .ok_or_else(error::no_such_section)?;
+    let (heading, heading_truncated) = decode_heading(&selected.line, Operation::Section)?;
+    validate_anchor(&selected.anchor, Operation::Section)?;
+    Ok(SelectedSection {
+        index: &selected.index,
+        heading,
+        heading_truncated,
+        anchor: &selected.anchor,
+    })
+}
+
+fn read_section(
+    send: Send<'_>,
+    base: &Base,
+    outline: &ResolvedOutline,
+    selected: SelectedSection<'_>,
+    max_chars: usize,
+) -> Result<SectionPart, ProviderError> {
+    let mut request = ApiRequest::new(base, "parse");
+    request
+        .pair("oldid", outline.revision_id.to_string())
+        .pair("section", selected.index)
+        .pair("prop", "text|revid");
+    let body = execute(send, request.finish()?, Operation::Section)?;
+    let response: SectionResponse = decode(&body, Operation::Section)?;
+    check_api_error(response.errors.first(), Operation::Section, false)?;
+    let parsed = response.parse.ok_or_else(error::parse_failed)?;
+    if parsed.pageid != outline.page_id
+        || parsed.revid != outline.revision_id
+        || parsed.title != outline.title
+        || parsed.pageid == 0
+        || parsed.revid == 0
+    {
+        return Err(error::parse_failed());
+    }
+
+    let rendered = render_html(&parsed.text)?;
+    let text = html_text::remove_repeated_heading(rendered.text, &selected.heading);
+    let (text, text_truncated) =
+        budget::truncate_text(&text, max_chars, max_chars.saturating_mul(4));
+    let truncated = selected.heading_truncated || rendered.truncated || text_truncated;
+    let url = page_url(base, &outline.title, Some(selected.anchor))?;
+    Ok(SectionPart {
+        index: selected.index.to_owned(),
+        heading: selected.heading,
+        text,
+        url,
+        truncated,
     })
 }
 
@@ -687,15 +754,19 @@ fn shrink_page_to_fit(output: &mut PageOutput) -> Result<(), ProviderError> {
     Ok(())
 }
 
-fn shrink_section_to_fit(output: &mut SectionOutput) -> Result<(), ProviderError> {
+fn shrink_section_to_fit<T: Serialize>(
+    output: &mut T,
+    section: fn(&mut T) -> &mut SectionPart,
+) -> Result<(), ProviderError> {
     while !budget::projected_fits(output) {
-        if output.text.is_empty() {
+        if section(output).text.is_empty() {
             return Err(error::response_too_large());
         }
         let serialized = budget::serialized_len(output)?;
-        let target = budget::next_text_target(output.text.len(), serialized);
-        budget::truncate_bytes_in_place(&mut output.text, target);
-        output.truncated = true;
+        let section = section(output);
+        let target = budget::next_text_target(section.text.len(), serialized);
+        budget::truncate_bytes_in_place(&mut section.text, target);
+        section.truncated = true;
     }
     Ok(())
 }
@@ -963,6 +1034,21 @@ struct SectionOutput {
     title: String,
     page_id: u64,
     revision_id: u64,
+    #[serde(flatten)]
+    section: SectionPart,
+}
+
+#[derive(Debug, Serialize)]
+struct SectionsOutput {
+    title: String,
+    page_id: u64,
+    revision_id: u64,
+    sections: Vec<SectionPart>,
+    truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct SectionPart {
     index: String,
     heading: String,
     text: String,
@@ -1309,6 +1395,249 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(error.code(), "no_such_section");
         assert!(error.message().contains("`wikipedia outline`"));
+    }
+
+    /// One index keeps the output the provider gave before several could be read, byte for byte.
+    #[test]
+    fn one_index_and_outline_outputs_are_unchanged_byte_for_byte() {
+        let mut calls = 0;
+        let section = invoke_with(
+            &capability("wikipedia_section"),
+            json!({"title": "Ada Lovelace", "section_index": "1"}),
+            |_| {
+                calls += 1;
+                response(fixture(
+                    ["outline-resolve", "outline", "section"][calls - 1],
+                ))
+            },
+        )
+        .expect("section succeeds");
+        assert_eq!(
+            serde_json::to_string(&section).expect("serializes"),
+            r#"{"title":"Ada Lovelace","page_id":974,"revision_id":1370153024,"index":"1","heading":"Biography","text":"Childhood\nAda was privately educated.","url":"https://en.wikipedia.org/w/index.php?title=Ada_Lovelace#Biography","truncated":false}"#
+        );
+
+        let mut calls = 0;
+        let one_element = invoke_with(
+            &capability("wikipedia_section"),
+            json!({"title": "Ada Lovelace", "section_index": ["1"]}),
+            |_| {
+                calls += 1;
+                response(fixture(
+                    ["outline-resolve", "outline", "section"][calls - 1],
+                ))
+            },
+        )
+        .expect("a one-element list succeeds");
+        assert_eq!(one_element, section);
+
+        let mut calls = 0;
+        let outline = invoke_with(
+            &capability("wikipedia_outline"),
+            json!({"title": "Ada Lovelace"}),
+            |_| {
+                calls += 1;
+                response(fixture(["outline-resolve", "outline"][calls - 1]))
+            },
+        )
+        .expect("outline succeeds");
+        assert_eq!(
+            serde_json::to_string(&outline).expect("serializes"),
+            r#"{"title":"Ada Lovelace","page_id":974,"revision_id":1370153024,"sections":[{"index":"1","number":"1","level":2,"title":"Biography","anchor":"Biography"},{"index":"2","number":"1.1","level":3,"title":"Childhood","anchor":"Childhood"},{"index":"3","number":"1.2","level":3,"title":"Adult years","anchor":"Adult_years"}],"truncated":false}"#
+        );
+    }
+
+    /// A four-section outline of Ada Lovelace at the fixture revision.
+    fn four_section_outline() -> Vec<u8> {
+        serde_json::to_vec(&json!({"parse": {
+            "title": "Ada Lovelace", "pageid": 974, "revid": 1370153024,
+            "sections": (1..=4).map(|index| json!({
+                "toclevel": 1, "level": "2", "line": format!("Part {index}"),
+                "number": index.to_string(), "index": index.to_string(),
+                "anchor": format!("Part_{index}")
+            })).collect::<Vec<_>>()
+        }}))
+        .expect("fixture serializes")
+    }
+
+    /// One section of Ada Lovelace at the fixture revision whose plaintext is `text`.
+    fn section_body(text: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({"parse": {
+            "title": "Ada Lovelace", "pageid": 974, "revid": 1370153024,
+            "text": format!("<div class=\"mw-parser-output\"><p>{text}</p></div>")
+        }}))
+        .expect("fixture serializes")
+    }
+
+    #[test]
+    fn several_indexes_resolve_once_and_read_each_section_in_order_at_one_revision() {
+        let mut uris = Vec::new();
+        let output = invoke_with(
+            &capability("wikipedia_section"),
+            json!({"title": "Ada Lovelace", "section_index": ["3", "1", "2"]}),
+            |request| {
+                assert_standard_request(&request);
+                uris.push(request.uri);
+                match uris.len() {
+                    1 => response(fixture("outline-resolve")),
+                    2 => response(fixture("outline")),
+                    3..=5 => response(fixture("section")),
+                    _ => panic!("unexpected request"),
+                }
+            },
+        )
+        .expect("three sections succeed");
+        assert_eq!(uris.len(), 5);
+        assert!(uris[0].contains("action=query") && uris[0].contains("prop=info"));
+        assert!(
+            uris[1].contains("action=parse&")
+                && uris[1].contains("oldid=1370153024&prop=sections%7Crevid")
+        );
+        for (uri, index) in uris[2..].iter().zip(["3", "1", "2"]) {
+            assert!(
+                uri.ends_with(&format!(
+                    "action=parse&format=json&formatversion=2&errorformat=plaintext&maxlag=5&oldid=1370153024&section={index}&prop=text%7Crevid"
+                )),
+                "{uri}"
+            );
+        }
+        assert_eq!(output["title"], "Ada Lovelace");
+        assert_eq!(output["page_id"], 974);
+        assert_eq!(output["revision_id"], 1370153024_u64);
+        assert_eq!(output["truncated"], false);
+        assert!(output.get("index").is_none() && output.get("heading").is_none());
+        let sections = output["sections"].as_array().expect("sections");
+        let read: Vec<_> = sections
+            .iter()
+            .map(|section| (section["index"].clone(), section["heading"].clone()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (json!("3"), json!("Adult years")),
+                (json!("1"), json!("Biography")),
+                (json!("2"), json!("Childhood")),
+            ]
+        );
+        for section in sections {
+            assert!(section.get("title").is_none() && section.get("page_id").is_none());
+            assert_eq!(section["truncated"], false);
+        }
+        assert_eq!(
+            sections[0]["url"],
+            "https://en.wikipedia.org/w/index.php?title=Ada_Lovelace#Adult_years"
+        );
+    }
+
+    #[test]
+    fn the_first_section_past_the_output_limit_is_dropped_with_every_later_index_unread() {
+        let long = "word ".repeat(1_000);
+        let mut calls = 0;
+        let output = invoke_with(
+            &capability("wikipedia_section"),
+            json!({
+                "title": "Ada Lovelace",
+                "section_index": ["1", "2", "3", "4"],
+                "max_chars": 8_000
+            }),
+            |request| {
+                calls += 1;
+                match calls {
+                    1 => response(fixture("outline-resolve")),
+                    2 => response(four_section_outline()),
+                    3..=5 => {
+                        assert!(request.uri.contains(&format!("&section={}&", calls - 2)));
+                        response(section_body(&long))
+                    }
+                    _ => panic!("the fourth index must not be read"),
+                }
+            },
+        )
+        .expect("the sections that fit are returned");
+        assert_eq!(calls, 5);
+        assert_eq!(output["truncated"], true);
+        let sections = output["sections"].as_array().expect("sections");
+        let indexes: Vec<_> = sections.iter().map(|section| &section["index"]).collect();
+        assert_eq!(indexes, [&json!("1"), &json!("2")]);
+        for section in sections {
+            assert_eq!(section["truncated"], false);
+            assert_eq!(section["text"].as_str().expect("text").len(), 4_999);
+        }
+        let bytes = serde_json::to_vec(&output).expect("serializes").len();
+        assert!(
+            bytes <= crate::budget::MAX_PROJECTED_OUTPUT_BYTES,
+            "{bytes}"
+        );
+    }
+
+    #[test]
+    fn a_first_section_that_overflows_alone_shrinks_and_fills_the_output() {
+        let wide = "😀".repeat(8_000);
+        let mut calls = 0;
+        let output = invoke_with(
+            &capability("wikipedia_section"),
+            json!({"title": "Ada Lovelace", "section_index": ["1", "2"], "max_chars": 8_000}),
+            |_| {
+                calls += 1;
+                match calls {
+                    1 => response(fixture("outline-resolve")),
+                    2 => response(fixture("outline")),
+                    3 => response(section_body(&wide)),
+                    _ => panic!("nothing fits after a shrunken first section"),
+                }
+            },
+        )
+        .expect("the shrunken first section is returned");
+        assert_eq!(calls, 3);
+        assert_eq!(output["truncated"], true);
+        let sections = output["sections"].as_array().expect("sections");
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0]["index"], "1");
+        assert_eq!(sections[0]["truncated"], true);
+        let bytes = serde_json::to_vec(&output).expect("serializes").len();
+        assert!(
+            bytes <= crate::budget::MAX_PROJECTED_OUTPUT_BYTES,
+            "{bytes}"
+        );
+    }
+
+    #[test]
+    fn repeated_unknown_and_too_many_indexes_fail_before_any_section_request() {
+        let error = invoke_with(
+            &capability("wikipedia_section"),
+            json!({"title": "Ada Lovelace", "section_index": ["1", "2", "1"]}),
+            |_| panic!("a repeated index must not call HTTP"),
+        )
+        .expect_err("a repeated index fails");
+        assert_eq!(error.code(), "no_such_section");
+
+        let mut calls = 0;
+        let error = invoke_with(
+            &capability("wikipedia_section"),
+            json!({"title": "Ada Lovelace", "section_index": ["1", "999"]}),
+            |_| {
+                calls += 1;
+                match calls {
+                    1 => response(fixture("outline-resolve")),
+                    2 => response(fixture("outline")),
+                    _ => panic!("an unknown index must stop before any section request"),
+                }
+            },
+        )
+        .expect_err("an unknown index fails the whole call");
+        assert_eq!(calls, 2);
+        assert_eq!(error.code(), "no_such_section");
+
+        let eleven: Vec<String> = (1..=11).map(|index| index.to_string()).collect();
+        for indexes in [eleven, Vec::new()] {
+            let error = invoke_with(
+                &capability("wikipedia_section"),
+                json!({"title": "Ada Lovelace", "section_index": indexes}),
+                |_| panic!("an index count outside 1 to 10 must not call HTTP"),
+            )
+            .expect_err("index count fails");
+            assert_eq!(error.code(), "invalid_input");
+        }
     }
 
     #[test]
