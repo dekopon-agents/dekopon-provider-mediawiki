@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.0] - 2026-12-10
+
+### Added
+
+- `wikipedia section` accepts up to ten repeated `--section-index` flags and reads them from one resolved revision. For more than one index, set the broker's `mediawiki.section` HTTP request limit to 12. Batches report `truncated` when the output limit leaves sections unread.
+
 ## [0.8.2] - 2026-12-08
 
 ### Fixed
