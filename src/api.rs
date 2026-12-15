@@ -1077,7 +1077,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::{
+        budget::{MAX_PROJECTED_OUTPUT_BYTES, MAX_SDK_ENVELOPE_BYTES},
         cursor::{Continuation, ToolKind},
+        input::{DEFAULT_PAGE_CHARS, MAX_PAGE_CHARS},
         invoke_with,
         testutil::capability,
     };
@@ -1896,25 +1898,82 @@ mod tests {
         assert_eq!(error.code(), "invalid_query");
     }
 
-    #[test]
-    fn worst_case_escaping_and_four_byte_text_stay_inside_the_sdk_envelope() {
-        let extract = format!("{}{}", "😀".repeat(1_200), "\\\"".repeat(8_000));
-        let body = serde_json::to_vec(&json!({
+    fn page_body(extract: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
             "batchcomplete": true,
             "query": {"pages": [{
-                "pageid": 1, "ns": 0, "title": "Escaping", "lastrevid": 2,
+                "pageid": 1, "ns": 0, "title": "Long Lead", "lastrevid": 2,
                 "extract": extract, "pageprops": {}
             }]}
         }))
-        .expect("fixture serializes");
+        .expect("fixture serializes")
+    }
+
+    /// A long introduction, about the size of India's, arrives whole at the ceiling in one
+    /// request, while the default still stops at 900 characters and says so.
+    #[test]
+    fn a_long_lead_arrives_whole_at_the_ceiling_and_the_default_stays_short() {
+        let sentence = "Ada Lovelace wrote the first published algorithm for a machine. ";
+        let extract = sentence.repeat(5_000 / sentence.len() + 1);
+        let lead = extract.trim_end();
+        assert!(lead.chars().count() > 5_000);
+
+        let mut calls = 0;
         let output = invoke_with(
             &capability("wikipedia_page"),
-            json!({"title": "Escaping", "max_chars": 1200}),
-            |_| response(body.clone()),
+            json!({"title": "Long Lead", "max_chars": MAX_PAGE_CHARS}),
+            |_| {
+                calls += 1;
+                response(page_body(&extract))
+            },
         )
-        .expect("bounded projection succeeds");
-        let bytes = serde_json::to_vec(&output).expect("output serializes");
-        assert!(bytes.len() <= 16_384, "{}", bytes.len());
+        .expect("a long lead fits");
+        assert_eq!(calls, 1);
+        assert_eq!(output["lead"], lead);
+        assert_eq!(output["truncated"], false);
+
+        let output = invoke_with(
+            &capability("wikipedia_page"),
+            json!({"title": "Long Lead"}),
+            |_| response(page_body(&extract)),
+        )
+        .expect("the default lead succeeds");
+        let short = output["lead"].as_str().expect("lead");
+        assert_eq!(short.chars().count(), DEFAULT_PAGE_CHARS);
+        assert!(lead.starts_with(short));
+        assert_eq!(output["truncated"], true);
+
+        let error = invoke_with(
+            &capability("wikipedia_page"),
+            json!({"title": "Long Lead", "max_chars": MAX_PAGE_CHARS + 1}),
+            |_| panic!("a lead past the ceiling must not call HTTP"),
+        )
+        .expect_err("one past the ceiling fails");
+        assert_eq!(error.code(), "invalid_input");
+    }
+
+    /// At the ceiling, four-byte text and text that doubles when JSON-escaped both exceed the
+    /// projection budget, so each is shortened to fit and marked truncated.
+    #[test]
+    fn worst_case_escaping_and_four_byte_text_stay_inside_the_sdk_envelope() {
+        for extract in [
+            "😀".repeat(MAX_PAGE_CHARS),
+            "\\\"".repeat(MAX_PAGE_CHARS / 2),
+            format!("{}{}", "😀".repeat(1_200), "\\\"".repeat(8_000)),
+        ] {
+            let body = page_body(&extract);
+            let output = invoke_with(
+                &capability("wikipedia_page"),
+                json!({"title": "Long Lead", "max_chars": MAX_PAGE_CHARS}),
+                |_| response(body.clone()),
+            )
+            .expect("bounded projection succeeds");
+            let bytes = serde_json::to_vec(&output).expect("output serializes");
+            assert!(bytes.len() <= MAX_PROJECTED_OUTPUT_BYTES, "{}", bytes.len());
+            assert!(bytes.len() <= MAX_SDK_ENVELOPE_BYTES, "{}", bytes.len());
+            assert_eq!(output["truncated"], true);
+            assert!(!output["lead"].as_str().expect("lead").is_empty());
+        }
     }
 
     #[test]

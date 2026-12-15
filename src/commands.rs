@@ -27,6 +27,10 @@ use crate::{
 };
 const COMMAND_WORD: &str = "wikipedia";
 
+/// How to read the rest of a lead cut short, printed under `wikipedia page --help`.
+const PAGE_RETRY: &str =
+    "When truncated is true, ask again with a larger --max-chars to read the rest of the lead.";
+
 /// The guided path, printed under the top-level help.
 const FLOW: &str = "\
 Start with search, read a lead with page, and go deeper with outline, then section:
@@ -82,12 +86,14 @@ struct Search {
     cursor: Option<String>,
 }
 
+// A lead cut at `--max-chars` says `truncated`; the verb's own help says how to get the rest.
 #[derive(Args)]
+#[command(after_help = PAGE_RETRY)]
 struct Page {
     /// The exact title, as search returned it
     #[arg(long, value_name = "TITLE", allow_hyphen_values = true)]
     title: String,
-    /// Most characters of lead text, 1 to 1200
+    /// Most characters of lead text, 1 to 8000
     #[arg(long, value_name = "N", default_value_t = DEFAULT_PAGE_CHARS, value_parser = from_one_to(MAX_PAGE_CHARS))]
     max_chars: usize,
 }
@@ -323,8 +329,10 @@ Usage: wikipedia page [OPTIONS] --title <TITLE>
 
 Options:
       --title <TITLE>  The exact title, as search returned it
-      --max-chars <N>  Most characters of lead text, 1 to 1200 [default: 900]
+      --max-chars <N>  Most characters of lead text, 1 to 8000 [default: 900]
   -h, --help           Print help
+
+When truncated is true, ask again with a larger --max-chars to read the rest of the lead.
 ";
 
     const OUTLINE_HELP: &str = "List one page's sections, each with an index for section
@@ -498,7 +506,7 @@ Options:
         for words in [
             &["search", "Ada", "--limit", "0"][..],
             &["search", "Ada", "--limit", "11"][..],
-            &["page", "--title", "Ada", "--max-chars", "1201"][..],
+            &["page", "--title", "Ada", "--max-chars", "8001"][..],
             &["page", "--title", "Ada", "--max-chars", "many"][..],
             &["outline", "--title", "Ada", "--max-sections", "61"][..],
             &[
@@ -521,6 +529,11 @@ Options:
                 "{words:?}: {stderr}"
             );
         }
+        let (_, stderr, _) = rendered(&["page", "--title", "Ada", "--max-chars", "8001"]);
+        assert!(
+            stderr.contains(&format!("8001 is not in 1..={MAX_PAGE_CHARS}")),
+            "{stderr}"
+        );
     }
 
     /// The camelCase the shell's retired rewrite produced, the snake_case field names, and the
@@ -574,9 +587,9 @@ Options:
                 json!({"query": "Ada Lovelace", "limit": 10, "cursor": "eyJ2IjoxfQ"}),
             ),
             (
-                &["page", "--title", "Ada Lovelace", "--max-chars", "1200"],
+                &["page", "--title", "Ada Lovelace", "--max-chars", "8000"],
                 PAGE,
-                json!({"title": "Ada Lovelace", "max_chars": 1200}),
+                json!({"title": "Ada Lovelace", "max_chars": 8000}),
             ),
             (
                 &["page", "--title", "-ism"],

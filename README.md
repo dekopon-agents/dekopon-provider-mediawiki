@@ -14,7 +14,7 @@ There is no generic API/URL tool, whole-article dump, HTML, wikitext, references
 
 ## Context safety
 
-Inputs and outputs are bounded in native code, not only JSON Schema. Search returns at most 10 results; leads at most 1,200 characters; outlines at most 60 entries; each section at most 8,000 characters, and at most 10 sections per call; and links at most 20 entries from one API page. The 20-link cap is proven against 255-byte fully JSON-escaped titles plus a full 2 KiB cursor. Snippets and HTML-derived text are DOM-decoded plaintext with iterative node/depth limits. Math is projected from bounded TeX or formula alt text without fetching resources; an unavailable formula becomes `[formula omitted]` and marks truncation where the output supports it. Upstream bodies stop at 1 MiB, projected JSON stays below 14,000 bytes, and streamed stdout remains below 16,384 bytes, including four-byte Unicode and JSON escaping.
+Inputs and outputs are bounded in native code, not only JSON Schema. Search returns at most 10 results; leads at most 8,000 characters; outlines at most 60 entries; each section at most 8,000 characters, and at most 10 sections per call; and links at most 20 entries from one API page. The 20-link cap is proven against 255-byte fully JSON-escaped titles plus a full 2 KiB cursor. Snippets and HTML-derived text are DOM-decoded plaintext with iterative node/depth limits. Math is projected from bounded TeX or formula alt text without fetching resources; an unavailable formula becomes `[formula omitted]` and marks truncation where the output supports it. Upstream bodies stop at 1 MiB, projected JSON stays below 14,000 bytes, and streamed stdout remains below 16,384 bytes, including four-byte Unicode and JSON escaping.
 
 Pagination performs one API page per invocation and never drains continuation automatically. Opaque cursors are request-bound, at most 2 KiB, and stop after ten continuation depths. `pagination_capped: true` with `next_cursor: null` means Wikipedia still advertised another page but the provider depth cap stopped traversal; `false` with a null cursor means natural exhaustion. Cursors are deliberately **not** claimed to be authenticated or expiring: the current guest ABI supplies no host key or clock.
 
@@ -56,7 +56,9 @@ wikipedia search Ada Lovelace --limit 3
 # {"results":[{"title":"Ada Lovelace",...}],"next_cursor":"CURSOR","pagination_capped":false}
 wikipedia search Ada Lovelace --limit 3 --cursor CURSOR
 
-wikipedia page --title "Ada Lovelace" --max-chars 1200
+wikipedia page --title "Ada Lovelace"
+# {"title":"Ada Lovelace",...,"lead":...,"truncated":true}
+wikipedia page --title "Ada Lovelace" --max-chars 8000
 ```
 
 Outline, then section: copy a `sections[].index` from a fresh outline into `--section-index`, unchanged. It is a string on the wire, and `section` checks it against the page's current revision before reading that section from the same revision.
@@ -108,8 +110,10 @@ Usage: wikipedia page [OPTIONS] --title <TITLE>
 
 Options:
       --title <TITLE>  The exact title, as search returned it
-      --max-chars <N>  Most characters of lead text, 1 to 1200 [default: 900]
+      --max-chars <N>  Most characters of lead text, 1 to 8000 [default: 900]
   -h, --help           Print help
+
+When truncated is true, ask again with a larger --max-chars to read the rest of the lead.
 
 $ wikipedia outline --help
 List one page's sections, each with an index for section
