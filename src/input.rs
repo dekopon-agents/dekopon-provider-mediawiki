@@ -11,7 +11,7 @@ pub(crate) const MAX_CURSOR_BYTES: usize = 2 * 1024;
 pub(crate) const DEFAULT_SEARCH_LIMIT: usize = 5;
 pub(crate) const MAX_SEARCH_LIMIT: usize = 10;
 pub(crate) const DEFAULT_PAGE_CHARS: usize = 900;
-pub(crate) const MAX_PAGE_CHARS: usize = 1_200;
+pub(crate) const MAX_PAGE_CHARS: usize = 8_000;
 pub(crate) const DEFAULT_OUTLINE_SECTIONS: usize = 30;
 pub(crate) const MAX_OUTLINE_SECTIONS: usize = 60;
 pub(crate) const DEFAULT_SECTION_CHARS: usize = 3_000;
@@ -44,9 +44,9 @@ pub struct PageInput {
     /// Exact title from `wikipedia search`; Wikipedia resolves redirects only on its own origin.
     #[schemars(length(min = 1, max = 255))]
     pub(crate) title: String,
-    /// Maximum Unicode characters in the compact lead.
+    /// Maximum Unicode characters in the compact lead; when `truncated` is true, ask again with a larger `max_chars`.
     #[serde(default = "default_page_chars")]
-    #[schemars(range(min = 1, max = 1200))]
+    #[schemars(range(min = 1, max = MAX_PAGE_CHARS))]
     pub(crate) max_chars: usize,
 }
 
@@ -291,8 +291,8 @@ mod tests {
 
     #[test]
     fn every_numeric_ceiling_is_enforced_natively() {
-        assert!(parse_page(json!({"title": "Ada", "max_chars": 1_200})).is_ok());
-        assert!(parse_page(json!({"title": "Ada", "max_chars": 1_201})).is_err());
+        assert!(parse_page(json!({"title": "Ada", "max_chars": 8_000})).is_ok());
+        assert!(parse_page(json!({"title": "Ada", "max_chars": 8_001})).is_err());
         assert!(parse_outline(json!({"title": "Ada", "max_sections": 60})).is_ok());
         assert!(parse_outline(json!({"title": "Ada", "max_sections": 61})).is_err());
         assert!(

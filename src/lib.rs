@@ -184,7 +184,7 @@ pub(crate) mod testutil {
 
 #[cfg(test)]
 mod tests {
-    use super::MediaWiki;
+    use super::{MediaWiki, input};
     use dekopon_provider_sdk::provider;
     use serde_json::json;
 
@@ -213,5 +213,13 @@ mod tests {
             assert_eq!(cap.risk, dekopon_provider_sdk::RiskLevel::Low);
             assert_eq!(cap.input_schema["additionalProperties"], json!(false));
         }
+        let page = manifest
+            .capabilities
+            .iter()
+            .find(|c| c.id.as_str() == "mediawiki.page")
+            .expect("page capability");
+        let max_chars = &page.input_schema["properties"]["max_chars"];
+        assert_eq!(max_chars["maximum"], json!(input::MAX_PAGE_CHARS));
+        assert_eq!(max_chars["default"], json!(input::DEFAULT_PAGE_CHARS));
     }
 }
