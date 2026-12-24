@@ -12,6 +12,84 @@ The path is intentionally small and sequential:
 
 There is no generic API/URL tool, whole-article dump, HTML, wikitext, references, categories, backlinks, images, random-page operation, Wikidata expansion, write operation, or sixth capability.
 
+## Install and broker configuration
+
+The component grants nothing by itself: the broker's owner loads it, bounds it and permits it. The steps below add it to the [read-only starter](https://github.com/dekopon-agents/dekopon/tree/main/examples/native-readonly); run them in the directory `render.py` created. No key or credential is needed.
+
+1. Download the component and check it:
+
+   ```sh
+   cd providers
+   curl -fLO https://github.com/dekopon-agents/dekopon-provider-mediawiki/releases/download/v0.10.0/mediawiki-provider.wasm
+   curl -fLO https://github.com/dekopon-agents/dekopon-provider-mediawiki/releases/download/v0.10.0/mediawiki-provider.wasm.sha256
+   shasum -a 256 -c mediawiki-provider.wasm.sha256
+   cd ..
+   ```
+
+   A broker that uses a provider set can name the same bytes as an image: `ghcr.io/dekopon-agents/provider-mediawiki@sha256:b019ecf12d5e4d9294ae82d03c230c28f264ecf99c8de4cc9e54afcb0dc0db66`.
+
+2. In `broker.yaml`, add the component under the existing `providers:`:
+
+   ```yaml
+     - providers/mediawiki-provider.wasm
+   ```
+
+   and this entry under the existing `capabilities:`, keeping its indentation:
+
+   ```yaml
+     mediawiki:
+       constraints:
+         timeoutMs: 10000
+         http:
+           allowedHosts: [en.wikipedia.org]
+           allowedMethods: [GET]
+           maxRequests: 1
+           maxRequestBytes: 16384
+           maxResponseBytes: 1048576
+           allowPlaintextLoopback: false
+       capabilities:
+         mediawiki.search: {}
+         mediawiki.page: {}
+         mediawiki.links: {}
+         mediawiki.outline: {constraints: {http: {maxRequests: 2}}}
+         mediawiki.section: {constraints: {http: {maxRequests: 12}}}
+   ```
+
+3. Append a permit to `policies.cedar`. This one lets the starter's principal, `you`, use all five capabilities through its agent, `starter`:
+
+   ```cedar
+   @id("starter-wikipedia")
+   permit(principal == Dekopon::Principal::"you",
+          action in Dekopon::Action::"mediawiki:read-only",
+          resource == Dekopon::Provider::"mediawiki")
+   when { context has via && context.via == "dekopon-gatewayd"
+        && context has agent && context.agent == "starter" };
+   ```
+
+4. In `catalog.yaml`, the starter's `instructions` tell the agent that `probe upper` is its only command. Change them to say it can also run `wikipedia`, starting with `wikipedia --help`.
+
+5. Run `dekopon-brokerd check broker.yaml`, then start the broker and gateway as the starter describes.
+
+Authorization stays per capability: `wikipedia section …` authorizes as `mediawiki.section`. Its `maxRequests: 12` covers the title lookup, the section list and ten sections; a broker still at 3 serves only one index per call.
+
+### Another wiki or language
+
+The owner setting `providerSettings.mediawiki.baseUrl` selects one wiki/language at a time and defaults to `https://en.wikipedia.org`. Set it to `https://fr.wikipedia.org` to select French. Per-call `language` inputs and `--language` flags are removed without aliases. No model-facing input controls the API origin.
+
+```yaml
+providerSettings:
+  mediawiki:
+    baseUrl: https://fr.wikipedia.org
+```
+
+The SDK validates the base before any request: it must be an HTTP(S) URL without userinfo, query, or fragment. Settings use camelCase and reject unknown keys. Every API request appends `/w/api.php` with the existing form-encoded query. A base such as `https://wiki.example.test/prefix` therefore routes to `/prefix/w/api.php`, not `/{language}/w/api.php`.
+
+Returned page and section links append `/w/index.php?title=…` (and a section fragment) to the same base, retaining its prefix. This uses MediaWiki's script URL instead of assuming a pretty-URL layout; the selected wiki or proxy must serve `w/index.php` alongside `w/api.php`. The provider does not discover custom script paths or remap links to another host. Content links remain output data and are never fetched.
+
+The broker remains the destination-policy boundary. Its `allowedHosts` must name the selected host exactly—never `*.wikipedia.org`—and permit HTTPS/443 GET only for public Wikipedia, so change it together with `baseUrl`. Setting `baseUrl` grants no destination, plaintext-loopback, or credential authority. Do not configure credentials: the guest never sets `authorization`, and Wikipedia reads are public.
+
+HTTP imports are linked only by the broker. Nothing else links them, so the component is inert outside a broker that supplies `dekopon:http/client`.
+
 ## Context safety
 
 Inputs and outputs are bounded in native code, not only JSON Schema. Search returns at most 10 results; leads at most 8,000 characters; outlines at most 60 entries; each section at most 8,000 characters, and at most 10 sections per call; and links at most 20 entries from one API page. The 20-link cap is proven against 255-byte fully JSON-escaped titles plus a full 2 KiB cursor. Snippets and HTML-derived text are DOM-decoded plaintext with iterative node/depth limits. Math is projected from bounded TeX or formula alt text without fetching resources; an unavailable formula becomes `[formula omitted]` and marks truncation where the output supports it. Upstream bodies stop at 1 MiB, projected JSON stays below 14,000 bytes, and streamed stdout remains below 16,384 bytes, including four-byte Unicode and JSON escaping.
@@ -147,87 +225,6 @@ Options:
       --cursor <CURSOR>  The next_cursor of the previous identical links call, unchanged
   -h, --help             Print help
 ```
-
-## Install and broker configuration
-
-The component grants nothing by itself. Install `mediawiki-provider.wasm` in an owner-controlled provider directory loaded by `dekopon-brokerd`. Once releases exist, the same bytes will be available as the release asset and as an OCI layer at `ghcr.io/dekopon-agents/provider-mediawiki:<version>`, with `mediawiki-provider.wasm.sha256` alongside the release asset.
-
-The owner setting `providerSettings.mediawiki.baseUrl` selects one wiki/language at a time and defaults to `https://en.wikipedia.org`. Set it to `https://fr.wikipedia.org` to select French. Per-call `language` inputs and `--language` flags are removed without aliases. No model-facing input controls the API origin.
-
-```yaml
-providerSettings:
-  mediawiki:
-    baseUrl: https://fr.wikipedia.org
-```
-
-The SDK validates the base before any request: it must be an HTTP(S) URL without userinfo, query, or fragment. Settings use camelCase and reject unknown keys. Every API request appends `/w/api.php` with the existing form-encoded query. A base such as `https://wiki.example.test/prefix` therefore routes to `/prefix/w/api.php`, not `/{language}/w/api.php`.
-
-Returned page and section links append `/w/index.php?title=…` (and a section fragment) to the same base, retaining its prefix. This uses MediaWiki's script URL instead of assuming a pretty-URL layout; the selected wiki or proxy must serve `w/index.php` alongside `w/api.php`. The provider does not discover custom script paths or remap links to another host. Content links remain output data and are never fetched.
-
-The broker remains the destination-policy boundary. Its `allowedHosts` must name the selected host exactly—never `*.wikipedia.org`—and permit HTTPS/443 GET only for public Wikipedia. Setting `baseUrl` grants no destination, plaintext-loopback, or credential authority. A representative English-only fragment is:
-
-```yaml
-providers:
-  - /opt/dekopon/providers/mediawiki-provider.wasm
-
-constraintSets:
-  mediawiki.search:
-    provider: mediawiki
-    effect: read-only
-    risk: Low
-    constraints: &wikipediaOneRequest
-      timeoutMs: 10000
-      maxOutputBytes: 16384
-      http:
-        allowedHosts: [en.wikipedia.org]
-        allowedMethods: [GET]
-        maxRequests: 1
-        maxRequestBytes: 16384
-        maxResponseBytes: 1048576
-        allowPlaintextLoopback: false
-  mediawiki.page:
-    provider: mediawiki
-    effect: read-only
-    risk: Low
-    constraints: *wikipediaOneRequest
-  mediawiki.outline:
-    provider: mediawiki
-    effect: read-only
-    risk: Low
-    constraints:
-      timeoutMs: 10000
-      maxOutputBytes: 16384
-      http:
-        allowedHosts: [en.wikipedia.org]
-        allowedMethods: [GET]
-        maxRequests: 2
-        maxRequestBytes: 16384
-        maxResponseBytes: 1048576
-        allowPlaintextLoopback: false
-  mediawiki.links:
-    provider: mediawiki
-    effect: read-only
-    risk: Low
-    constraints: *wikipediaOneRequest
-  mediawiki.section:
-    provider: mediawiki
-    effect: read-only
-    risk: Low
-    constraints:
-      timeoutMs: 10000
-      maxOutputBytes: 16384
-      http:
-        allowedHosts: [en.wikipedia.org]
-        allowedMethods: [GET]
-        maxRequests: 12
-        maxRequestBytes: 16384
-        maxResponseBytes: 1048576
-        allowPlaintextLoopback: false
-```
-
-When changing the base, have the owner update the exact broker host grant for every affected capability. Do not configure credentials: the guest never sets `authorization`, and Wikipedia reads are public. Add ordinary deny-by-default Cedar permits for only the principals and capability actions that should use these tools. Constraint sets and Cedar stay per capability: `wikipedia section …` authorizes as `mediawiki.section`. Its `maxRequests: 12` covers the title lookup, the section list and ten sections; a broker still at 3 serves only one index per call.
-
-HTTP imports are linked only by the broker. Nothing else links them, so the component is inert outside a broker that supplies `dekopon:http/client`.
 
 ## Build and validate
 
