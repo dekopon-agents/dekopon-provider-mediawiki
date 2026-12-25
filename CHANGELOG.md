@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.11.0] - 2026-12-24
+
+- ci: report component size; update wasmtime to 50.0.5 (#25)
+- README: give Wikipedia install steps that today's broker accepts (#26)
+
 ## [0.10.0] - 2026-12-15
 
 ### Changed
