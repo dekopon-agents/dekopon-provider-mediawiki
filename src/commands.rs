@@ -13,13 +13,13 @@
 use dekopon_provider_sdk::clap::builder::RangedU64ValueParser;
 use dekopon_provider_sdk::clap::{Args, Parser, Subcommand};
 use dekopon_provider_sdk::provider::{Proposal, Usage};
-use serde_json::{Value, json};
 
 use crate::error::SECTION_INDEX_COUNT;
 use crate::input::{
     DEFAULT_LINK_LIMIT, DEFAULT_OUTLINE_SECTIONS, DEFAULT_PAGE_CHARS, DEFAULT_SEARCH_LIMIT,
-    DEFAULT_SECTION_CHARS, MAX_LINK_LIMIT, MAX_OUTLINE_SECTIONS, MAX_PAGE_CHARS, MAX_SEARCH_LIMIT,
-    MAX_SECTION_CHARS, MAX_SECTION_INDEXES,
+    DEFAULT_SECTION_CHARS, LinksInput, MAX_LINK_LIMIT, MAX_OUTLINE_SECTIONS, MAX_PAGE_CHARS,
+    MAX_SEARCH_LIMIT, MAX_SECTION_CHARS, MAX_SECTION_INDEXES, OutlineInput, PageInput, SearchInput,
+    SectionIndex, SectionInput,
 };
 use crate::{
     Links as LinksCapability, MediaWiki, Outline as OutlineCapability, Page as PageCapability,
@@ -148,86 +148,40 @@ pub(crate) fn propose(
     wikipedia: Wikipedia,
     _stdin_piped: bool,
 ) -> Result<Proposal<MediaWiki>, Usage> {
-    let (name, input) = match wikipedia.verb {
-        Verb::Search(search) => (
-            "search",
-            with_cursor(
-                json!({
-                    "query": search.query.join(" "),
-                    "limit": search.limit,
-                }),
-                search.cursor,
-            ),
-        ),
-        Verb::Page(page) => (
-            "page",
-            json!({
-                "title": page.title,
-                "max_chars": page.max_chars,
-            }),
-        ),
-        Verb::Outline(outline) => (
-            "outline",
-            json!({
-                "title": outline.title,
-                "max_sections": outline.max_sections,
-            }),
-        ),
+    Ok(match wikipedia.verb {
+        Verb::Search(search) => Proposal::to::<SearchCapability>(SearchInput {
+            query: search.query.join(" "),
+            limit: search.limit,
+            cursor: search.cursor,
+        }),
+        Verb::Page(page) => Proposal::to::<PageCapability>(PageInput {
+            title: page.title,
+            max_chars: page.max_chars,
+        }),
+        Verb::Outline(outline) => Proposal::to::<OutlineCapability>(OutlineInput {
+            title: outline.title,
+            max_sections: outline.max_sections,
+        }),
         Verb::Section(section) => {
             if section.section_index.len() > MAX_SECTION_INDEXES {
                 return Err(Usage::new(SECTION_INDEX_COUNT));
             }
             let section_index = match <[String; 1]>::try_from(section.section_index) {
-                Ok([index]) => Value::String(index),
-                Err(indexes) => json!(indexes),
+                Ok([index]) => SectionIndex::One(index),
+                Err(indexes) => SectionIndex::Many(indexes),
             };
-            (
-                "section",
-                json!({
-                    "title": section.title,
-                    "section_index": section_index,
-                    "max_chars": section.max_chars,
-                }),
-            )
+            Proposal::to::<SectionCapability>(SectionInput {
+                title: section.title,
+                section_index,
+                max_chars: section.max_chars,
+            })
         }
-        Verb::Links(links) => (
-            "links",
-            with_cursor(
-                json!({
-                    "title": links.title,
-                    "limit": links.limit,
-                }),
-                links.cursor,
-            ),
-        ),
-    };
-    Ok(match name {
-        "search" => Proposal::to::<SearchCapability>(
-            serde_json::from_value(input).expect("valid clap search"),
-        ),
-        "page" => {
-            Proposal::to::<PageCapability>(serde_json::from_value(input).expect("valid clap page"))
-        }
-        "outline" => Proposal::to::<OutlineCapability>(
-            serde_json::from_value(input).expect("valid clap outline"),
-        ),
-        "section" => Proposal::to::<SectionCapability>(
-            serde_json::from_value(input).expect("valid clap section"),
-        ),
-        "links" => Proposal::to::<LinksCapability>(
-            serde_json::from_value(input).expect("valid clap links"),
-        ),
-        _ => unreachable!("fixed command grammar"),
+        Verb::Links(links) => Proposal::to::<LinksCapability>(LinksInput {
+            title: links.title,
+            limit: links.limit,
+            cursor: links.cursor,
+        }),
     })
-}
-
-/// Adds `cursor` only when one was given: the schema types it as a string, never null, and an
-/// absent cursor asks for the first page.
-fn with_cursor(mut input: Value, cursor: Option<String>) -> Value {
-    if let Some(cursor) = cursor {
-        input["cursor"] = Value::String(cursor);
-    }
-    input
 }
 
 #[cfg(test)]
@@ -568,7 +522,7 @@ Options:
     /// with its default filled in.
     #[test]
     fn flags_propose_the_snake_case_input_fields() {
-        let cases: [(&[&str], &str, Value); 10] = [
+        let cases: [(&[&str], &str, Value); 11] = [
             (
                 &["search", "Ada", "Lovelace"],
                 SEARCH,
@@ -595,6 +549,11 @@ Options:
                 &["page", "--title", "-ism"],
                 PAGE,
                 json!({"title": "-ism", "max_chars": 900}),
+            ),
+            (
+                &["outline", "--title", "Ada Lovelace"],
+                OUTLINE,
+                json!({"title": "Ada Lovelace", "max_sections": 30}),
             ),
             (
                 &["outline", "--title", "Ada Lovelace", "--max-sections", "60"],

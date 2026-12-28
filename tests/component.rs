@@ -3,17 +3,13 @@ use dekopon_provider_sdk::provider::Response;
 use dekopon_provider_sdk::{CommandRunOutcome, EffectKind, RiskLevel, provider};
 use dekopon_provider_sdk_testkit::{Harness, HarnessError, HttpScript, Native, conformance};
 use serde_json::json;
-use std::path::PathBuf;
 
-fn component() -> PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("DEKOPON_PROVIDER_COMPONENT must point to the fresh component")
-        .into()
-}
+mod common;
+use common::{TestResult, component};
 
 #[test]
-fn real_component_conforms_to_typed_manifest_and_stdio() {
-    let component = component();
+fn real_component_conforms_to_typed_manifest_and_stdio() -> TestResult {
+    let component = component()?;
     conformance::<MediaWiki>(&component)
         .expect("real component matches typed declaration, closed schemas, stdio and HTTP imports");
     let manifest = provider::manifest::<MediaWiki>().expect("manifest");
@@ -74,6 +70,7 @@ fn real_component_conforms_to_typed_manifest_and_stdio() {
         denied.is_err(),
         "HTTP capability without a broker HTTP grant must be refused"
     );
+    Ok(())
 }
 
 #[test]
@@ -161,7 +158,7 @@ fn native_authorized_http_writes_bounded_search_snippets_to_stdout() {
 }
 
 #[test]
-fn real_component_refuses_ephemeral_fixture_for_fixed_https_authority() {
+fn real_component_refuses_ephemeral_fixture_for_fixed_https_authority() -> TestResult {
     let response = Response {
         status: 200,
         headers: vec![],
@@ -169,7 +166,7 @@ fn real_component_refuses_ephemeral_fixture_for_fixed_https_authority() {
     };
     // The testkit authorizes en.wikipedia.org:<dynamic port>, not the provider's
     // en.wikipedia.org:443. Refusal is the safe behavior, not a positive HTTP smoke.
-    let harness = Harness::<MediaWiki>::get(component()).http(HttpScript::new(
+    let harness = Harness::<MediaWiki>::get(component()?).http(HttpScript::new(
         "en.wikipedia.org",
         "GET",
         response,
@@ -212,11 +209,12 @@ fn real_component_refuses_ephemeral_fixture_for_fixed_https_authority() {
         }
         Err(other) => panic!("unexpected fixture failure: {other}"),
     }
+    Ok(())
 }
 
 #[test]
-fn real_component_uses_owner_settings_for_scripted_http() {
-    let harness = Harness::<MediaWiki>::get(component()).http(HttpScript::new(
+fn real_component_uses_owner_settings_for_scripted_http() -> TestResult {
+    let harness = Harness::<MediaWiki>::get(component()?).http(HttpScript::new(
         "localhost",
         "GET",
         Response {
@@ -234,10 +232,11 @@ fn real_component_uses_owner_settings_for_scripted_http() {
     assert_eq!(output.http_calls.len(), 1);
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["results"][0]["title"], "Ada Lovelace");
+    Ok(())
 }
 
 #[test]
-fn real_component_rejects_malformed_settings_without_http() {
+fn real_component_rejects_malformed_settings_without_http() -> TestResult {
     for settings in [
         json!({"baseUrl":"https://localhost?x=1"}),
         json!({"baseUrl":"https://user@localhost"}),
@@ -248,7 +247,7 @@ fn real_component_rejects_malformed_settings_without_http() {
         json!({"baseUrl":null}),
         json!({"baseUrl":"https://localhost", "unknown":true}),
     ] {
-        let output = Harness::<MediaWiki>::get(component())
+        let output = Harness::<MediaWiki>::get(component()?)
             .settings(settings)
             .call("mediawiki.search", json!({"query":"Ada"}))
             .expect("settings failure is rendered");
@@ -257,4 +256,5 @@ fn real_component_rejects_malformed_settings_without_http() {
         assert!(output.stdout.is_empty());
         assert!(output.http_calls.is_empty());
     }
+    Ok(())
 }
