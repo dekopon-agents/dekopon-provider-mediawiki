@@ -96,7 +96,7 @@ Inputs and outputs are bounded in native code, not only JSON Schema. Search retu
 
 Pagination performs one API page per invocation and never drains continuation automatically. Opaque cursors are request-bound, at most 2 KiB, and stop after ten continuation depths. `pagination_capped: true` with `next_cursor: null` means Wikipedia still advertised another page but the provider depth cap stopped traversal; `false` with a null cursor means natural exhaustion. Cursors are deliberately **not** claimed to be authenticated or expiring: the current guest ABI supplies no host key or clock.
 
-The component makes zero automatic retries. It returns compact actionable errors such as `invalid-cursor`, `not-found`, `no-such-section`, `rate-limited`, `maxlag`, `timeout`, and `response-too-large` without response bodies or transport details.
+The component never waits or retries. Errors can include the HTTP status, a transport category such as `dns`, or a Wikipedia API code of up to 64 ASCII letters, digits, hyphens or underscores. Rate limits, `maxlag` and HTTP 503 with a numeric `Retry-After` exit with 75 and report the wait in seconds when available. A timeout exits with 124. Errors omit raw bodies, header values, API messages and transport diagnostics.
 
 ## The `wikipedia` command word
 
@@ -149,6 +149,8 @@ wikipedia section --title "Ada Lovelace" --section-index 1 --max-chars 3000
 ```
 
 Repeat `--section-index` to read up to 10 sections in one call; several indexes travel as an array of strings. The call resolves the title and lists the sections once, then reads each index in the order given from that revision, so k sections cost 2 + k requests. A repeated or unknown index fails the whole call with `no-such-section` before any section is read. `--max-chars` applies to each section, and the output keeps its 14,000-byte limit: sections are added in order while they fit, the first that does not fit is dropped, later indexes are not read, and the top-level `truncated` is `true`, so ask again for the indexes that did not come back. A first section too large on its own is shortened instead and fills the output. Each section keeps its own `truncated` for shortened text.
+
+If a later read fails, stdout still contains the sections that fit, with `truncated: true` and a `stopped` message naming the failed index and reason. The last section may be dropped to make room for `stopped`. The command prints the same message on stderr, exits with the failure status and skips later indexes. A failure on the first read leaves stdout empty. Successful calls omit `stopped`, even when the size limit cuts the list short.
 
 ```sh
 wikipedia section --title "Ada Lovelace" --section-index 1 --section-index 2
@@ -213,6 +215,13 @@ Options:
       --section-index <INDEX>  A sections[].index from outline, copied unchanged; repeat for up to 10 sections
       --max-chars <N>          Most characters of each section's text, 1 to 8000 [default: 3000]
   -h, --help                   Print help
+
+Each call makes two lookups and one request per section read.
+  wikipedia section --title Water --section-index 1 --section-index 2
+
+A section's truncated flag means its text was shortened. For several indexes,
+top-level truncated means some sections are missing. If a later read fails,
+stopped names the index and reason. Check stdout even when the command fails.
 
 $ wikipedia links --help
 List a page's article links, one bounded page at a time

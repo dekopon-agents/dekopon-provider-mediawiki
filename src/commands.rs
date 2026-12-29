@@ -113,6 +113,14 @@ struct Outline {
 // it reads several sections from one title lookup; one index still travels as a string, several
 // as an array.
 #[derive(Args)]
+#[command(
+    after_help = "Each call makes two lookups and one request per section read.
+  wikipedia section --title Water --section-index 1 --section-index 2
+
+A section's truncated flag means its text was shortened. For several indexes,
+top-level truncated means some sections are missing. If a later read fails,
+stopped names the index and reason. Check stdout even when the command fails."
+)]
 struct Section {
     /// The title outline was run with
     #[arg(long, value_name = "TITLE", allow_hyphen_values = true)]
@@ -308,6 +316,13 @@ Options:
       --section-index <INDEX>  A sections[].index from outline, copied unchanged; repeat for up to 10 sections
       --max-chars <N>          Most characters of each section's text, 1 to 8000 [default: 3000]
   -h, --help                   Print help
+
+Each call makes two lookups and one request per section read.
+  wikipedia section --title Water --section-index 1 --section-index 2
+
+A section's truncated flag means its text was shortened. For several indexes,
+top-level truncated means some sections are missing. If a later read fails,
+stopped names the index and reason. Check stdout even when the command fails.
 ";
 
     const LINKS_HELP: &str = "List a page's article links, one bounded page at a time
@@ -398,6 +413,7 @@ Options:
                 let (stdout, stderr, status) = rendered(&words);
                 assert_eq!(status, 0, "{words:?}");
                 assert_eq!(stdout, expected, "{words:?}");
+                assert!(include_str!("../README.md").contains(expected), "{words:?}");
                 assert!(stderr.is_empty(), "{words:?}: {stderr}");
             }
         }

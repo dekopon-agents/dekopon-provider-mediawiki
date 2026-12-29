@@ -48,9 +48,7 @@ pub(crate) fn search(
         .pair("srsearch", &input.query);
     append_continuation(&mut request, continuation.as_ref());
 
-    let body = execute(send, request.finish()?, Operation::Search)?;
-    let response: SearchResponse = decode(&body, Operation::Search)?;
-    check_api_error(response.errors.first(), Operation::Search, had_cursor)?;
+    let response: SearchResponse = execute(send, request.finish()?, Operation::Search, had_cursor)?;
     let query = response.query.ok_or_else(error::upstream_error)?;
     if query.search.len() > input.limit {
         return Err(error::upstream_error());
@@ -114,9 +112,7 @@ pub(crate) fn page(
         .pair("exlimit", "1")
         .pair("titles", &input.title);
 
-    let body = execute(send, request.finish()?, Operation::Page)?;
-    let response: PageResponse = decode(&body, Operation::Page)?;
-    check_api_error(response.errors.first(), Operation::Page, false)?;
+    let response: PageResponse = execute(send, request.finish()?, Operation::Page, false)?;
     let query = response.query.ok_or_else(error::upstream_error)?;
     let page = one_page(query.pages, Operation::Page)?;
     if page.invalid {
@@ -243,9 +239,27 @@ pub(crate) fn section(
         revision_id: outline.revision_id,
         sections: Vec::with_capacity(selected.len()),
         truncated: false,
+        stopped: None,
     };
     for selected in selected {
-        let section = read_section(send, base, &outline, selected, input.max_chars)?;
+        let index = selected.index;
+        let section = match read_section(send, base, &outline, selected, input.max_chars) {
+            Ok(section) => section,
+            Err(cause) if output.sections.is_empty() => return Err(cause),
+            Err(cause) => {
+                let message = format!("section {index} wasn't read: {cause}");
+                output.truncated = true;
+                output.stopped = Some(&message);
+                while !budget::projected_fits(&output) && !output.sections.is_empty() {
+                    output.sections.pop();
+                }
+                return Err(ProviderError::Stopped {
+                    output: budget::finish(&output)?,
+                    message,
+                    cause: Box::new(cause),
+                });
+            }
+        };
         output.sections.push(section);
         if budget::projected_fits(&output) {
             continue;
@@ -286,9 +300,7 @@ pub(crate) fn links(
         .pair("titles", &input.title);
     append_continuation(&mut request, continuation.as_ref());
 
-    let body = execute(send, request.finish()?, Operation::Links)?;
-    let response: LinksResponse = decode(&body, Operation::Links)?;
-    check_api_error(response.errors.first(), Operation::Links, had_cursor)?;
+    let response: LinksResponse = execute(send, request.finish()?, Operation::Links, had_cursor)?;
     let query = response.query.ok_or_else(error::upstream_error)?;
     let page = one_page(query.pages, Operation::Links)?;
     if page.invalid {
@@ -343,9 +355,7 @@ fn fetch_outline(
         .pair("redirects", "1")
         .pair("converttitles", "1")
         .pair("titles", requested_title);
-    let body = execute(send, resolve.finish()?, Operation::Outline)?;
-    let response: ResolveResponse = decode(&body, Operation::Outline)?;
-    check_api_error(response.errors.first(), Operation::Outline, false)?;
+    let response: ResolveResponse = execute(send, resolve.finish()?, Operation::Outline, false)?;
     let query = response.query.ok_or_else(error::parse_failed)?;
     let page = one_page(query.pages, Operation::Outline)?;
     if page.invalid {
@@ -365,9 +375,7 @@ fn fetch_outline(
     parse
         .pair("oldid", revision_id.to_string())
         .pair("prop", "sections|revid");
-    let body = execute(send, parse.finish()?, Operation::Outline)?;
-    let response: OutlineResponse = decode(&body, Operation::Outline)?;
-    check_api_error(response.errors.first(), Operation::Outline, false)?;
+    let response: OutlineResponse = execute(send, parse.finish()?, Operation::Outline, false)?;
     let parsed = response.parse.ok_or_else(error::parse_failed)?;
     if parsed.pageid != page_id || parsed.revid != revision_id || parsed.title != title {
         return Err(error::parse_failed());
@@ -417,9 +425,7 @@ fn read_section(
         .pair("oldid", outline.revision_id.to_string())
         .pair("section", selected.index)
         .pair("prop", "text|revid");
-    let body = execute(send, request.finish()?, Operation::Section)?;
-    let response: SectionResponse = decode(&body, Operation::Section)?;
-    check_api_error(response.errors.first(), Operation::Section, false)?;
+    let response: SectionResponse = execute(send, request.finish()?, Operation::Section, false)?;
     let parsed = response.parse.ok_or_else(error::parse_failed)?;
     if parsed.pageid != outline.page_id
         || parsed.revid != outline.revision_id
@@ -524,47 +530,46 @@ impl ApiRequest {
     }
 }
 
-fn execute(
+fn retry_after(headers: &[Header]) -> Option<u64> {
+    let value = headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("retry-after"))?
+        .value
+        .trim_ascii();
+    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    value.iter().try_fold(0_u64, |seconds, digit| {
+        seconds
+            .checked_mul(10)?
+            .checked_add(u64::from(digit - b'0'))
+    })
+}
+
+fn execute<T: for<'de> Deserialize<'de>>(
     send: Send<'_>,
     request: Request,
-    _operation: Operation,
-) -> Result<Vec<u8>, ProviderError> {
+    operation: Operation,
+    had_cursor: bool,
+) -> Result<T, ProviderError> {
     let response = send(request).map_err(|failure| error::transport(&failure))?;
+    let wait = retry_after(&response.headers);
     if response.status != 200 {
-        return Err(error::status(response.status));
+        return Err(error::status(response.status, wait));
     }
     if response.body.len() > MAX_UPSTREAM_BODY_BYTES {
         return Err(error::response_too_large());
     }
-    Ok(response.body)
-}
-
-fn decode<T: for<'de> Deserialize<'de>>(
-    body: &[u8],
-    operation: Operation,
-) -> Result<T, ProviderError> {
-    serde_json::from_slice(body).map_err(|_| error::malformed(operation))
+    let reply: ApiResponse<T> =
+        serde_json::from_slice(&response.body).map_err(|_| error::malformed(operation))?;
+    if let Some(failure) = reply.errors.first() {
+        return Err(error::api(&failure.code, operation, had_cursor, wait));
+    }
+    Ok(reply.data)
 }
 
 fn render_html(fragment: &str) -> Result<html_text::PlainText, ProviderError> {
     html_text::to_plain_text(fragment).map_err(|_| error::response_too_large())
-}
-
-fn check_api_error(
-    failure: Option<&ApiFailure>,
-    operation: Operation,
-    had_cursor: bool,
-) -> Result<(), ProviderError> {
-    if let Some(failure) = failure {
-        if failure.code.is_empty()
-            || failure.code.len() > 128
-            || failure.code.chars().any(char::is_control)
-        {
-            return Err(error::malformed(operation));
-        }
-        return Err(error::api(&failure.code, operation, had_cursor));
-    }
-    Ok(())
 }
 
 fn one_page<T>(mut pages: Vec<T>, operation: Operation) -> Result<T, ProviderError> {
@@ -772,14 +777,20 @@ fn shrink_section_to_fit<T: Serialize>(
 }
 
 #[derive(Debug, Deserialize)]
+struct ApiResponse<T> {
+    #[serde(default)]
+    errors: Vec<ApiFailure>,
+    #[serde(flatten)]
+    data: T,
+}
+
+#[derive(Debug, Deserialize)]
 struct ApiFailure {
     code: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
-    #[serde(default)]
-    errors: Vec<ApiFailure>,
     #[serde(default)]
     query: Option<SearchQuery>,
     #[serde(rename = "continue", default)]
@@ -809,8 +820,6 @@ struct RawSearchResult {
 
 #[derive(Debug, Deserialize)]
 struct PageResponse {
-    #[serde(default)]
-    errors: Vec<ApiFailure>,
     #[serde(default)]
     query: Option<PageQuery>,
 }
@@ -864,8 +873,6 @@ struct RawPage {
 #[derive(Debug, Deserialize)]
 struct ResolveResponse {
     #[serde(default)]
-    errors: Vec<ApiFailure>,
-    #[serde(default)]
     query: Option<ResolveQuery>,
 }
 
@@ -891,8 +898,6 @@ struct RawResolvedPage {
 
 #[derive(Debug, Deserialize)]
 struct OutlineResponse {
-    #[serde(default)]
-    errors: Vec<ApiFailure>,
     #[serde(default)]
     parse: Option<RawOutline>,
 }
@@ -924,8 +929,6 @@ struct ResolvedOutline {
 #[derive(Debug, Deserialize)]
 struct SectionResponse {
     #[serde(default)]
-    errors: Vec<ApiFailure>,
-    #[serde(default)]
     parse: Option<RawParsedSection>,
 }
 
@@ -939,8 +942,6 @@ struct RawParsedSection {
 
 #[derive(Debug, Deserialize)]
 struct LinksResponse {
-    #[serde(default)]
-    errors: Vec<ApiFailure>,
     #[serde(default)]
     query: Option<LinksQuery>,
     #[serde(rename = "continue", default)]
@@ -1040,12 +1041,14 @@ struct SectionOutput {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SectionsOutput {
+struct SectionsOutput<'a> {
     title: String,
     page_id: u64,
     revision_id: u64,
     sections: Vec<SectionPart>,
     truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1073,7 +1076,9 @@ struct Link {
 
 #[cfg(test)]
 mod tests {
-    use dekopon_provider_sdk::provider::{HttpError, HttpErrorCode, Request, Response};
+    use dekopon_provider_sdk::provider::{
+        self, Header, HttpError, HttpErrorCode, Request, Response,
+    };
     use serde_json::{Value, json};
 
     use crate::{
@@ -1504,6 +1509,7 @@ mod tests {
         assert_eq!(output["title"], "Ada Lovelace");
         assert_eq!(output["pageId"], 974);
         assert_eq!(output["revisionId"], 1370153024_u64);
+        assert!(output.get("stopped").is_none());
         assert_eq!(output["truncated"], false);
         assert!(output.get("index").is_none() && output.get("heading").is_none());
         assert!(output.get("page_id").is_none() && output.get("revision_id").is_none());
@@ -1528,6 +1534,109 @@ mod tests {
             sections[0]["url"],
             "https://en.wikipedia.org/w/index.php?title=Ada_Lovelace#Adult_years"
         );
+    }
+
+    struct SectionReads {
+        call: usize,
+        fail_at: usize,
+        text: String,
+    }
+
+    impl provider::Port for SectionReads {
+        fn settings(&mut self) -> Option<String> {
+            None
+        }
+        fn now_unix_millis(&mut self) -> u64 {
+            unreachable!()
+        }
+        fn now_nanos(&mut self) -> u64 {
+            unreachable!()
+        }
+        fn fill_random(&mut self, _: &mut [u8]) {
+            unreachable!()
+        }
+        fn stream(
+            &mut self,
+            _: provider::StreamedRequest<'_>,
+        ) -> Result<provider::StreamedResponse, HttpError> {
+            unreachable!()
+        }
+
+        fn send(&mut self, request: Request) -> Result<Response, HttpError> {
+            self.call += 1;
+            match self.call {
+                1 => response(fixture("outline-resolve")),
+                2 => response(four_section_outline()),
+                call => {
+                    let index = call - 2;
+                    assert!(request.uri.contains(&format!("&section={index}&")));
+                    assert!(index <= self.fail_at, "read past the failed index");
+                    if index == self.fail_at {
+                        Ok(with_wait(429, "30", b"private body".to_vec()))
+                    } else {
+                        response(section_body(&self.text))
+                    }
+                }
+            }
+        }
+    }
+
+    #[derive(Default, Clone)]
+    struct Capture(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn section_failure_preserves_bounded_stdout_and_fails_on_stderr() {
+        let reason = "Wikipedia rate-limited the request; try again after 30 seconds";
+        // Two 6,800-byte sections fit until the failure message is added.
+        for (fail_at, length, kept) in [(1, 10, 0), (3, 10, 2), (3, 6_800, 1)] {
+            let port = SectionReads {
+                call: 0,
+                fail_at,
+                text: "x".repeat(length),
+            };
+            let stdout = Capture::default();
+            let exit = provider::with_port(port, || {
+                provider::invoke_native::<crate::MediaWiki>(
+                    crate::SECTION,
+                    r#"{"title":"Example","section_index":["1","2","3","4"],"max_chars":8000}"#,
+                    provider::NativeStdio {
+                        stdin: None,
+                        stdout: Box::new(stdout.clone()),
+                    },
+                )
+            });
+            let bytes = stdout.0.borrow();
+            assert_eq!(exit.status, 75, "{}", exit.stderr);
+            if fail_at == 1 {
+                assert!(bytes.is_empty());
+                assert_eq!(exit.stderr, format!("{reason}\n"));
+                continue;
+            }
+            let stopped = format!("section {fail_at} wasn't read: {reason}");
+            assert_eq!(exit.stderr, format!("{stopped}\n"));
+            let json = bytes.strip_suffix(b"\n").expect("one JSON line");
+            assert!(json.len() <= MAX_PROJECTED_OUTPUT_BYTES);
+            let output: Value = serde_json::from_slice(json).unwrap();
+            assert_eq!(output["truncated"], true);
+            assert_eq!(output["stopped"], stopped);
+            let sections = output["sections"].as_array().unwrap();
+            assert_eq!(sections.len(), kept);
+            for (i, section) in sections.iter().enumerate() {
+                assert_eq!(section["index"], (i + 1).to_string());
+                assert_eq!(section["text"], "x".repeat(length));
+            }
+        }
     }
 
     #[test]
@@ -1556,6 +1665,7 @@ mod tests {
         )
         .expect("the sections that fit are returned");
         assert_eq!(calls, 5);
+        assert!(output.get("stopped").is_none());
         assert_eq!(output["truncated"], true);
         let sections = output["sections"].as_array().expect("sections");
         let indexes: Vec<_> = sections.iter().map(|section| &section["index"]).collect();
@@ -1755,22 +1865,28 @@ mod tests {
         assert_eq!(transport.code(), "timeout");
         assert!(!transport.message().contains("secret"));
 
-        for (status, expected) in [
-            (302, "upstream_error"),
-            (429, "rate_limited"),
-            (503, "maxlag"),
-            (500, "upstream_error"),
+        let later = "Wikipedia rate-limited the request; try again later";
+        for (status, wait, expected) in [
+            (
+                429,
+                "30",
+                "Wikipedia rate-limited the request; try again after 30 seconds",
+            ),
+            (
+                503,
+                "30",
+                "Wikipedia is unavailable (503); try again after 30 seconds",
+            ),
+            (503, "2.5", "Wikipedia answered 503; try again later"),
+            (429, "+3", later),
+            (429, "private", later),
+            (429, "18446744073709551616", later),
         ] {
             let error = invoke_with(&capability("wikipedia_page"), input.clone(), |_| {
-                Ok(Response {
-                    status,
-                    headers: Vec::new(),
-                    body: b"private body".to_vec(),
-                })
+                Ok(with_wait(status, wait, b"private body".to_vec()))
             })
             .expect_err("status fails");
-            assert_eq!(error.code(), expected);
-            assert!(!error.message().contains("private"));
+            assert_eq!(error.message(), expected);
         }
 
         let malformed = invoke_with(&capability("wikipedia_outline"), input.clone(), |_| {
@@ -1786,7 +1902,10 @@ mod tests {
             )
         })
         .expect_err("API maxlag fails");
-        assert_eq!(maxlag.code(), "maxlag");
+        assert_eq!(
+            maxlag.message(),
+            "Wikipedia is busy (maxlag); try again later"
+        );
 
         let oversized = invoke_with(&capability("wikipedia_page"), input, |_| {
             response(vec![b'x'; 1024 * 1024 + 1])
@@ -1795,18 +1914,39 @@ mod tests {
         assert_eq!(oversized.code(), "response_too_large");
     }
 
+    fn with_wait(status: u16, wait: &str, body: Vec<u8>) -> Response {
+        Response {
+            status,
+            headers: vec![
+                Header::text("X-Detail", "private").unwrap(),
+                Header::text("Retry-After", wait).unwrap(),
+            ],
+            body,
+        }
+    }
+
     #[test]
     fn the_live_errors_array_is_classified_for_every_verb() {
-        let maxlag = br#"{"errors":[{"code":"maxlag","text":"Waiting for 10.0.0.1: 6 seconds lagged.","module":"main"}],"docref":"See https://en.wikipedia.org/w/api.php"}"#;
+        let maxlag = br#"{"errors":[{"code":"maxlag","text":"private detail","info":"private info","module":"main"}]}"#;
         for (name, input) in [
             ("wikipedia_page", json!({"title": "Ada Lovelace"})),
             ("wikipedia_search", json!({"query": "ada"})),
             ("wikipedia_links", json!({"title": "Ada Lovelace"})),
             ("wikipedia_outline", json!({"title": "Ada Lovelace"})),
+            (
+                "wikipedia_section",
+                json!({"title":"Example", "section_index":"1"}),
+            ),
         ] {
-            let error = invoke_with(&capability(name), input, |_| response(maxlag.to_vec()))
-                .expect_err("lagged replica fails");
-            assert_eq!(error.code(), "maxlag", "{name}");
+            let error = invoke_with(&capability(name), input, |_| {
+                Ok(with_wait(200, "30", maxlag.to_vec()))
+            })
+            .expect_err("lagged replica fails");
+            assert_eq!(
+                error.message(),
+                "Wikipedia is busy (maxlag); try again after 30 seconds",
+                "{name}"
+            );
         }
 
         let busy = br#"{"errors":[{"code":"cirrussearch-too-busy-error","text":"busy","module":"query+search"}]}"#;
