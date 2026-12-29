@@ -90,6 +90,18 @@ impl Provider for MediaWiki {
     }
 }
 
+fn write_result(
+    result: Result<serde_json::Value, error::ProviderError>,
+    out: &mut Stdout,
+) -> Result<(), error::ProviderError> {
+    if let Ok(output) | Err(error::ProviderError::Stopped { output, .. }) = &result {
+        let bytes = serde_json::to_vec(output).map_err(|_| error::upstream_error())?;
+        out.write_all(&bytes).map_err(|_| error::output_closed())?;
+        out.write_all(b"\n").map_err(|_| error::output_closed())?;
+    }
+    result.map(|_| ())
+}
+
 macro_rules! capability {
     ($kind:ident, $name:literal, $description:literal, $input:ty, $parse:path, $run:path) => {
         impl Capability for $kind {
@@ -111,11 +123,8 @@ macro_rules! capability {
                 let input = serde_json::to_value(input).map_err(|_| error::invalid_input())?;
                 let input = $parse(input)?;
                 let base = settings.into_inner().base();
-                let output = $run(input, &base, &mut |request| http.send(request))?;
-                let bytes = serde_json::to_vec(&output).map_err(|_| error::upstream_error())?;
-                out.write_all(&bytes).map_err(|_| error::output_closed())?;
-                out.write_all(b"\n").map_err(|_| error::output_closed())?;
-                Ok(())
+                let result = $run(input, &base, &mut |request| http.send(request));
+                write_result(result, out)
             }
         }
     };
