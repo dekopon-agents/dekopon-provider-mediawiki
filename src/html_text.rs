@@ -14,11 +14,9 @@ pub(crate) enum HtmlTextError {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct PlainText {
     pub(crate) text: String,
-    /// True when a formula was shortened or could not be represented.
     pub(crate) truncated: bool,
 }
 
-/// Parses an HTML fragment without recursion and never dereferences an embedded resource.
 pub(crate) fn to_plain_text(fragment: &str) -> Result<PlainText, HtmlTextError> {
     let document = Html::parse_fragment(fragment);
     if document.tree.nodes().len() > MAX_DOM_NODES {
@@ -112,7 +110,7 @@ fn validate_dom_depth(root: NodeRef<'_, Node>) -> Result<(), HtmlTextError> {
     Ok(())
 }
 
-/// Removes the repeated selected-section heading while preserving every nested heading.
+// MediaWiki starts a section's text with that section's own heading.
 pub(crate) fn remove_repeated_heading(text: String, heading: &str) -> String {
     let mut lines = text.lines();
     if lines

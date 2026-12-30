@@ -17,8 +17,8 @@ pub(crate) const MAX_OUTLINE_SECTIONS: usize = 60;
 pub(crate) const DEFAULT_SECTION_CHARS: usize = 3_000;
 pub(crate) const MAX_SECTION_CHARS: usize = 8_000;
 pub(crate) const MAX_SECTION_INDEXES: usize = 10;
-// Twenty remains below the 14,000-byte projection budget even when every 255-byte title
-// consists entirely of JSON-escaped bytes and the cursor consumes its full 2 KiB allowance.
+// Twenty links fit the output even when every title is 255 bytes that JSON escapes and the cursor
+// fills its 2 KiB.
 pub(crate) const DEFAULT_LINK_LIMIT: usize = 20;
 pub(crate) const MAX_LINK_LIMIT: usize = 20;
 
@@ -76,8 +76,6 @@ pub struct SectionInput {
     pub(crate) max_chars: usize,
 }
 
-// One index stays a string on the wire, as it was before several could be read at once, so a
-// single-section proposal is unchanged; several travel as an array.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub(crate) enum SectionIndex {

@@ -8,7 +8,6 @@ pub(crate) const MAX_PROJECTED_OUTPUT_BYTES: usize = 14_000;
 #[cfg(test)]
 pub(crate) const MAX_SDK_ENVELOPE_BYTES: usize = 16_384;
 
-/// Collapses all whitespace into single ASCII spaces and removes leading/trailing space.
 pub(crate) fn compact_plain_text(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     let mut pending_space = false;
@@ -26,7 +25,6 @@ pub(crate) fn compact_plain_text(value: &str) -> String {
     output
 }
 
-/// Truncates to both a Unicode-scalar and UTF-8-byte ceiling without splitting a scalar.
 pub(crate) fn truncate_text(
     value: &str,
     max_characters: usize,
@@ -65,7 +63,6 @@ pub(crate) fn projected_fits<T: Serialize>(value: &T) -> bool {
     serialized_len(value).is_ok_and(|length| length <= MAX_PROJECTED_OUTPUT_BYTES)
 }
 
-/// Converts a typed projection to JSON and checks the exact stdout payload size.
 pub(crate) fn finish<T: Serialize>(output: &T) -> Result<Value, ProviderError> {
     let output = serde_json::to_value(output).map_err(|_| error::upstream_error())?;
     if serialized_len(&output)? > MAX_PROJECTED_OUTPUT_BYTES {
@@ -74,7 +71,6 @@ pub(crate) fn finish<T: Serialize>(output: &T) -> Result<Value, ProviderError> {
     Ok(output)
 }
 
-/// Chooses a materially smaller byte target after an oversized serialization.
 pub(crate) fn next_text_target(current_bytes: usize, serialized_bytes: usize) -> usize {
     let excess = serialized_bytes.saturating_sub(MAX_PROJECTED_OUTPUT_BYTES);
     current_bytes.saturating_sub(excess.max(64))

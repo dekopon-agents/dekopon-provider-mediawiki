@@ -63,7 +63,6 @@ fn real_component_conforms_to_typed_manifest_and_stdio() -> TestResult {
         assert_eq!(input["query"], "Ada");
         assert!(secret_use.is_none());
     }
-    // A direct call without HTTP authority must not fetch Wikipedia or emit content.
     let denied =
         Harness::<MediaWiki>::get(&component).call("mediawiki.search", json!({"query":"Ada"}));
     assert!(
@@ -96,8 +95,6 @@ fn native_authorized_http_writes_bounded_search_snippets_to_stdout() {
             .contains("mathematician")
     );
     assert!(output.stdout.len() <= 14_001);
-    // The existing pre-migration API fixture test pins this exact snippet and GET;
-    // the typed CLI proposal and a direct authorized call must produce identical stdout.
     assert_eq!(
         value["results"][0]["snippet"],
         "Ada Lovelace was a mathematician & writer."
@@ -164,8 +161,8 @@ fn real_component_refuses_ephemeral_fixture_for_fixed_https_authority() -> TestR
         headers: vec![],
         body: include_bytes!("fixtures/search-page-1.json").to_vec(),
     };
-    // The testkit authorizes en.wikipedia.org:<dynamic port>, not the provider's
-    // en.wikipedia.org:443. Refusal is the safe behavior, not a positive HTTP smoke.
+    // The testkit authorizes en.wikipedia.org on a dynamic port, not 443, so this proves a refusal,
+    // not a working request.
     let harness = Harness::<MediaWiki>::get(component()?).http(HttpScript::new(
         "en.wikipedia.org",
         "GET",

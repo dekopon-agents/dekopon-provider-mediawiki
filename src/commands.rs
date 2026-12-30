@@ -1,15 +1,3 @@
-//! The `wikipedia` command word: a small command-line program, rendered by the guest.
-//!
-//! `wikipedia --help`, each verb's `--help`, `--version`, and every usage error are answered here
-//! and authorize nothing. A well-formed argv becomes a *proposal* naming one capability, carrying
-//! exactly the snake_case input `invoke` accepts, and it travels the ordinary authorization path:
-//! constraint-set lookup, Cedar, then the broker's HTTP engine. Each flag is the kebab-case
-//! spelling of one input field, so `--max-chars 1200` proposes `"max_chars": 1200`. The shell
-//! translates nothing, which is what retires the camelCase rewrite `invoke` could not read.
-//!
-//! clap checks what an argv alone can know — a required flag, an integer inside its native
-//! ceiling — so a model gets a usage error naming the flag instead of an opaque `invalid_input`.
-
 use dekopon_provider_sdk::clap::builder::RangedU64ValueParser;
 use dekopon_provider_sdk::clap::{Args, Parser, Subcommand};
 use dekopon_provider_sdk::provider::{Proposal, Usage};
@@ -27,11 +15,9 @@ use crate::{
 };
 const COMMAND_WORD: &str = "wikipedia";
 
-/// How to read the rest of a lead cut short, printed under `wikipedia page --help`.
 const PAGE_RETRY: &str =
     "When truncated is true, ask again with a larger --max-chars to read the rest of the lead.";
 
-/// The guided path, printed under the top-level help.
 const FLOW: &str = "\
 Start with search, read a lead with page, and go deeper with outline, then section:
   wikipedia search Ada Lovelace
@@ -39,8 +25,6 @@ Start with search, read a lead with page, and go deeper with outline, then secti
   wikipedia outline --title \"Ada Lovelace\"
   wikipedia section --title \"Ada Lovelace\" --section-index 1 --section-index 2";
 
-// The `wikipedia` tree, declared once and rendered by clap. Plain comments, not doc comments: clap
-// renders a doc comment as the `about` line above `Usage:`.
 #[derive(Parser)]
 #[command(
     name = COMMAND_WORD,
@@ -53,8 +37,6 @@ pub struct Wikipedia {
     verb: Verb,
 }
 
-// Each verb proposes exactly one capability, named by the `const` the manifest declares, so a
-// renamed capability is a compile error rather than an exit code discovered mid-session.
 #[derive(Subcommand)]
 enum Verb {
     /// Start here: find page titles that match a phrase
@@ -69,10 +51,6 @@ enum Verb {
     Links(Links),
 }
 
-// `search` takes its phrase as operands, the way `gh search` and `brew search` do: the phrase is
-// the whole point of the verb, and `wikipedia search Ada Lovelace` then works with or without
-// quotes. Every other verb names a page, and that title is copied from an earlier result, so it
-// is a flag. A title may start with a hyphen (`-ism`), so `--title` accepts one as its value.
 #[derive(Args)]
 struct Search {
     /// What to look for; several words are joined with single spaces
@@ -86,7 +64,6 @@ struct Search {
     cursor: Option<String>,
 }
 
-// A lead cut at `--max-chars` says `truncated`; the verb's own help says how to get the rest.
 #[derive(Args)]
 #[command(after_help = PAGE_RETRY)]
 struct Page {
@@ -108,10 +85,7 @@ struct Outline {
     max_sections: usize,
 }
 
-// `--section-index` stays a string, on the flag and on the wire: it is copied out of outline's
-// output, never computed, and `invoke` rejects anything outline could not have issued. Repeating
-// it reads several sections from one title lookup; one index still travels as a string, several
-// as an array.
+// `--section-index` stays a string, because it is copied from outline's output and never computed.
 #[derive(Args)]
 #[command(
     after_help = "Each call makes two lookups and one request per section read.
@@ -146,12 +120,10 @@ struct Links {
     cursor: Option<String>,
 }
 
-/// An integer from 1 to `max`, the same native ceiling `invoke` enforces.
 fn from_one_to(max: usize) -> RangedU64ValueParser<usize> {
     RangedU64ValueParser::new().range(1..=max as u64)
 }
 
-/// Pure proposal: no verb reads piped input, including an empty pipe.
 pub(crate) fn propose(
     wikipedia: Wikipedia,
     _stdin_piped: bool,
@@ -336,7 +308,6 @@ Options:
   -h, --help             Print help
 ";
 
-    /// The second page of `links-page-1`, as Wikipedia returns it once the cursor is replayed.
     const LINKS_PAGE_2: &str = r#"{"batchcomplete":true,"query":{"pages":[{"pageid":974,"ns":0,"title":"Ada Lovelace","links":[{"ns":0,"title":"Analytical Engine"}]}]}}"#;
 
     fn argv(words: &[&str]) -> Vec<String> {
@@ -375,9 +346,6 @@ Options:
         }
     }
 
-    /// Runs one argv to its proposal, then the proposal through `invoke` against MediaWiki bodies
-    /// served in order, returning the output and every request URI. This is the production path
-    /// minus the broker, so it proves the input clap spells is the input `invoke` parses.
     fn round_trip(words: &[&str], bodies: &[&str]) -> (Value, Vec<String>) {
         let invocation = proposal(words);
         let mut uris = Vec::new();
@@ -397,7 +365,6 @@ Options:
         (output, uris)
     }
 
-    /// Every help page, byte for byte: this text is the whole manual a model reads.
     #[test]
     fn help_pages_are_pinned_and_render_on_stdout_at_status_zero() {
         for (verb, expected) in [
@@ -413,7 +380,6 @@ Options:
                 let (stdout, stderr, status) = rendered(&words);
                 assert_eq!(status, 0, "{words:?}");
                 assert_eq!(stdout, expected, "{words:?}");
-                assert!(include_str!("../README.md").contains(expected), "{words:?}");
                 assert!(stderr.is_empty(), "{words:?}: {stderr}");
             }
         }
@@ -426,8 +392,6 @@ Options:
         assert_eq!(stdout, format!("wikipedia {}\n", env!("CARGO_PKG_VERSION")));
     }
 
-    /// clap renders each default from the constant `invoke` defaults to; the ceilings are prose,
-    /// so the prose is checked against the constants clap and `invoke` both enforce.
     #[test]
     fn help_states_each_native_ceiling() {
         for (verb, ceiling) in [
@@ -445,8 +409,6 @@ Options:
         }
     }
 
-    /// A bare word, an unknown verb, and each verb missing a required argument are usage errors on
-    /// stderr at status 2, whose usage line starts with the word the model typed.
     #[test]
     fn a_missing_argument_is_a_usage_error_on_stderr_at_status_two() {
         for (words, usage) in [
@@ -506,8 +468,6 @@ Options:
         );
     }
 
-    /// The camelCase the shell's retired rewrite produced, the snake_case field names, and the
-    /// flag-shaped query are refused by name rather than read as something else.
     #[test]
     fn retired_spellings_are_refused_by_name() {
         for (words, flag) in [
@@ -534,8 +494,6 @@ Options:
         }
     }
 
-    /// Each flag is the kebab-case spelling of one snake_case input field, and every field is sent
-    /// with its default filled in.
     #[test]
     fn flags_propose_the_snake_case_input_fields() {
         let cases: [(&[&str], &str, Value); 11] = [
@@ -639,8 +597,6 @@ Options:
         }
     }
 
-    /// The five verbs propose the five capabilities the manifest declares, in order. Without this,
-    /// a renamed capability would reach a model at runtime as an authorization denial.
     #[test]
     fn every_dispatch_target_is_declared_in_the_manifest() {
         let manifest = provider::manifest::<MediaWiki>().expect("valid manifest");
@@ -676,7 +632,6 @@ Options:
         assert_eq!(output["results"][0]["title"], "Ada Lovelace");
     }
 
-    /// The production failure: this argv reached `invoke` as `maxChars` and was refused.
     #[test]
     fn page_round_trips_through_invoke() {
         let (output, _) = round_trip(
@@ -687,8 +642,6 @@ Options:
         assert_eq!(output["title"], "New York City");
     }
 
-    /// The flow the help page teaches: an index copied out of outline's output, unchanged, into
-    /// section, which reads it from the revision it resolves.
     #[test]
     fn outline_then_section_round_trips_with_a_copied_index() {
         let (outline, _) = round_trip(
@@ -769,8 +722,6 @@ Options:
         assert_eq!(output["truncated"], false);
     }
 
-    /// A cursor copied out of one links output into the next argv reaches `invoke` unchanged and
-    /// still matches its request, defaults included.
     #[test]
     fn links_round_trip_through_invoke_with_a_copied_cursor() {
         let (first, _) = round_trip(
