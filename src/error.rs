@@ -18,7 +18,6 @@ pub enum ProviderError {
 
 #[cfg(test)]
 impl ProviderError {
-    // Older fixture assertions use snake_case for the SDK's kebab-case codes.
     pub(crate) fn code(&self) -> String {
         Failure::code(self).as_str().replace('-', "_")
     }
@@ -279,8 +278,8 @@ mod tests {
         assert_eq!(Failure::code(&error).status().get(), status);
     }
 
-    /// A model reaches this provider only through `wikipedia <verb>`, and a bare capability id is
-    /// not a command it can run, so no message may send it to one.
+    // A model reaches this provider only through `wikipedia <verb>`, and a bare capability id is
+    // not a command it can run, so no message may send it to one.
     #[test]
     fn no_message_names_a_capability_id() {
         for error in [

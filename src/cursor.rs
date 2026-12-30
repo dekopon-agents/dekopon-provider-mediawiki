@@ -84,7 +84,6 @@ pub(crate) fn decode(
     })
 }
 
-/// Encodes the continuation for the next API page and distinguishes a depth cap from exhaustion.
 pub(crate) fn encode_next(
     continuation: Option<Continuation>,
     tool: ToolKind,

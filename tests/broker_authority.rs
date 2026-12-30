@@ -1,5 +1,5 @@
-//! Real-component policy and secret authority checks for the fixed Wikipedia HTTP surface.
-//! No test in this module makes a production network request.
+// These tests check broker policy and secret access with the real component without contacting
+// Wikipedia.
 use dekopon_broker::{
     AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute, ConstraintCatalog, ConstraintSet,
     IdentityDirectory, InMemoryAuditLog, InvocationRequest, PolicyEngine, PolicyWorld,

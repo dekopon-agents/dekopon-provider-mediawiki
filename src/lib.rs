@@ -1,6 +1,3 @@
-//! Five narrow, bounded Wikipedia capabilities through the `wikipedia` shell word.
-//! HTTP authority remains broker-owned; results go only to stdout.
-
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
     Capability, Http, Proposal, Provider, Settings, Stdout, Usage,

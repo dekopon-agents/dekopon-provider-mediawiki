@@ -212,8 +212,7 @@ pub(crate) fn section(
     send: Send<'_>,
 ) -> Result<serde_json::Value, ProviderError> {
     let outline = fetch_outline(send, base, &input.title)?;
-    // Every index is checked against the outline before any section is read, so a stale index
-    // costs no section request.
+    // Check every index before reading any section, so a stale one costs no section request.
     let mut selected = input
         .section_index
         .as_slice()
@@ -264,9 +263,6 @@ pub(crate) fn section(
         if budget::projected_fits(&output) {
             continue;
         }
-        // As in outline, the first section that does not fit is dropped with every later index,
-        // and no later section is read. A first section that overflows alone shrinks instead, as
-        // the one-index path does, and then fills the output.
         if output.sections.len() > 1 {
             output.sections.pop();
         } else {
@@ -347,8 +343,8 @@ fn fetch_outline(
     base: &Base,
     requested_title: &str,
 ) -> Result<ResolvedOutline, ProviderError> {
-    // Resolve namespace and revision before parsing. This keeps outline/section inside the same
-    // main-namespace boundary as search, page, and links and pins the following parse call.
+    // Resolve the namespace and the revision before parsing, so that outline and section stay
+    // within articles and read the same revision.
     let mut resolve = ApiRequest::new(base, "query");
     resolve
         .pair("prop", "info")
@@ -1598,7 +1594,6 @@ mod tests {
     #[test]
     fn section_failure_preserves_bounded_stdout_and_fails_on_stderr() {
         let reason = "Wikipedia rate-limited the request; try again after 30 seconds";
-        // Two 6,800-byte sections fit until the failure message is added.
         for (fail_at, length, kept) in [(1, 10, 0), (3, 10, 2), (3, 6_800, 1)] {
             let port = SectionReads {
                 call: 0,
@@ -2049,8 +2044,6 @@ mod tests {
         .expect("fixture serializes")
     }
 
-    /// A long introduction, about the size of India's, arrives whole at the ceiling in one
-    /// request, while the default still stops at 900 characters and says so.
     #[test]
     fn a_long_lead_arrives_whole_at_the_ceiling_and_the_default_stays_short() {
         let sentence = "Ada Lovelace wrote the first published algorithm for a machine. ";
@@ -2092,8 +2085,6 @@ mod tests {
         assert_eq!(error.code(), "invalid_input");
     }
 
-    /// At the ceiling, four-byte text and text that doubles when JSON-escaped both exceed the
-    /// projection budget, so each is shortened to fit and marked truncated.
     #[test]
     fn worst_case_escaping_and_four_byte_text_stay_inside_the_sdk_envelope() {
         for extract in [
